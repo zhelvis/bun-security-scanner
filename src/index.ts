@@ -1,9 +1,7 @@
 import path from "node:path";
 import * as v from "valibot";
-import { createClient } from "./client/client";
-import { osvGetVulnById, osvQueryAffectedBatch } from "./client/sdk.gen";
-
-const OSV_BASE_URL = "https://api.osv.dev";
+import type { V1Query } from "./client/types.gen";
+import { createOsvClient } from "./osv";
 
 const packageSchema = v.object({
   name: v.string(),
@@ -42,76 +40,92 @@ export interface ScannerOptions {
  * mocked OSV API.
  */
 export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanner {
-  const client = createClient({ baseUrl: OSV_BASE_URL, fetch: options.fetch ?? globalThis.fetch });
+  const osv = createOsvClient(options.fetch ?? globalThis.fetch);
 
   return {
     version: "1",
     async scan({ packages }) {
       const config = await getConfig(process.env.BSS_CONFIG_PATH);
 
-      const feed = await osvQueryAffectedBatch({
-        client,
-        body: {
-          queries: packages
-            .filter(
-              (pkg) =>
-                !config.excludes.some(
-                  (exclusion) => exclusion.name === pkg.name && exclusion.version === pkg.version,
-                ),
-            )
-            .map((pkg) => ({
-              version: pkg.version,
-              package: {
-                name: pkg.name,
-                ecosystem: "npm" as const,
-              },
-            })),
-        },
-      });
+      const scanned = packages
+        .filter(
+          (pkg) =>
+            !config.excludes.some(
+              (exclusion) => exclusion.name === pkg.name && exclusion.version === pkg.version,
+            ),
+        )
+        .map((pkg) => ({ name: pkg.name, version: pkg.version }));
 
-      if (!feed.data?.results) {
+      const queries: V1Query[] = scanned.map((pkg) => ({
+        version: pkg.version,
+        package: {
+          name: pkg.name,
+          ecosystem: "npm",
+        },
+      }));
+
+      const vulnsByPackage = await osv.queryBatch(queries);
+      const idsByPackage = new Map<number, string[]>();
+      const requested: string[] = [];
+
+      for (const [index, vulns] of vulnsByPackage.entries()) {
+        const ids = new Set<string>();
+
+        for (const vuln of vulns) {
+          if (vuln.id) {
+            ids.add(vuln.id);
+          }
+        }
+
+        if (ids.size > 0) {
+          idsByPackage.set(index, [...ids]);
+          requested.push(...ids);
+        }
+      }
+
+      if (requested.length === 0) {
         return [];
       }
 
-      const vulnIds: string[] = [];
+      const records = await osv.getVulnerabilities(requested);
+      const advisories: Bun.Security.Advisory[] = [];
+      const reported = new Set<string>();
 
-      for (const result of feed.data.results) {
-        if (!result?.vulns) {
+      for (const [index, ids] of idsByPackage) {
+        const pkg = scanned[index];
+
+        if (!pkg) {
           continue;
         }
 
-        for (const vuln of result.vulns) {
-          if (vuln.id) {
-            vulnIds.push(vuln.id);
+        for (const id of ids) {
+          const key = `${pkg.name}@${pkg.version}:${id}`;
+
+          if (reported.has(key)) {
+            continue;
           }
+
+          reported.add(key);
+
+          const record = records.get(id);
+
+          if (!record || record.withdrawn) {
+            continue;
+          }
+
+          advisories.push({
+            // Every OSV hit is fatal until severity assessment lands in #2.
+            level: "fatal",
+            // The vulnerability was reported for the package we asked about,
+            // so attribute the advisory to it rather than to affected[0].
+            package: pkg.name,
+            url: `https://osv.dev/vulnerability/${id}`,
+            description: record.summary ?? null,
+          });
         }
       }
 
-      const vulns = await Promise.all(
-        vulnIds.map((vulnId) =>
-          osvGetVulnById({
-            client,
-            path: { id: vulnId },
-          }),
-        ),
-      );
-
-      const results: Bun.Security.Advisory[] = [];
-
-      for (const vuln of vulns) {
-        if (!vuln.data) {
-          continue;
-        }
-
-        results.push({
-          level: "fatal",
-          package: vuln.data.affected?.at(0)?.package?.name ?? "unknown",
-          url: `https://osv.dev/vulnerability/${vuln.data.id}`,
-          description: vuln.data.summary ?? null,
-        });
-      }
-
-      return results;
+      return advisories;
     },
   };
 }

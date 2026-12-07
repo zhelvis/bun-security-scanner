@@ -12,10 +12,17 @@ export interface OsvMockOptions {
    * per batch request, which is how pagination is exercised.
    */
   batch?: unknown[];
+  /**
+   * Payload returned for *every* batch request. Used to simulate a token that
+   * never ends without queueing a thousand pages.
+   */
+  batchAlways?: unknown;
   /** Records returned by `GET /v1/vulns/{id}`, keyed by vulnerability id. */
   vulnerabilities?: Record<string, unknown>;
   /** When set, every request answers with this status to simulate an outage. */
   status?: number;
+  /** When set, `GET /v1/vulns/{id}` answers with this status. */
+  vulnerabilityStatus?: number;
 }
 
 export interface OsvMock {
@@ -56,10 +63,21 @@ export function createOsvMock(options: OsvMockOptions = {}): OsvMock {
     }
 
     if (url.pathname === BATCH_PATH) {
+      if (options.batchAlways !== undefined) {
+        return Response.json(options.batchAlways);
+      }
+
       return Response.json(queue.shift() ?? { results: [] });
     }
 
     if (url.pathname.startsWith(VULN_PATH)) {
+      if (options.vulnerabilityStatus && options.vulnerabilityStatus >= 400) {
+        return Response.json(
+          { code: options.vulnerabilityStatus, message: "OSV unavailable" },
+          { status: options.vulnerabilityStatus },
+        );
+      }
+
       const id = decodeURIComponent(url.pathname.slice(VULN_PATH.length));
       const record = options.vulnerabilities?.[id];
 
@@ -98,15 +116,19 @@ export function vulnerabilityFixture(input: {
   id: string;
   package: string;
   summary?: string;
+  /** Overrides `affected[0].package.name`, which may differ from the queried package. */
+  affectedPackage?: string;
+  withdrawn?: string;
 }): OsvVulnerability {
   return {
     id: input.id,
     modified: "2024-11-15T22:25:53Z",
     summary: input.summary ?? `Security issue in ${input.package}`,
+    ...(input.withdrawn ? { withdrawn: input.withdrawn } : {}),
     affected: [
       {
         package: {
-          name: input.package,
+          name: input.affectedPackage ?? input.package,
           ecosystem: "npm",
         },
       },
