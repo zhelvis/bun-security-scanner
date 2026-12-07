@@ -1,0 +1,21 @@
+{
+  "results": [
+    {
+      "vulns": [
+        {
+          "id": "GHSA-aaaa-aaaa-aaaa",
+          "modified": "2024-11-15T22:25:53Z"
+        }
+      ],
+      "next_page_token": "page-2-token"
+    },
+    {
+      "vulns": [
+        {
+          "id": "GHSA-bbbb-bbbb-bbbb",
+          "modified": "2024-11-15T22:25:53Z"
+        }
+      ]
+    }
+  ]
+}

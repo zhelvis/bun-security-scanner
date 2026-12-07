@@ -1,7 +1,9 @@
 {
   "compilerOptions": {
     // Environment setup & latest features
-    "lib": ["ESNext"],
+    // DOM supplies globals (BodyInit, RequestInfo) used by the generated OSV
+    // client and the tests; oxlint's type-aware mode resolves types via tsconfig.
+    "lib": ["ESNext", "DOM"],
     "types": ["bun"],
     "target": "ESNext",
     "module": "Preserve",

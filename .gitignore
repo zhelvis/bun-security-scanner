@@ -22,6 +22,9 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .env.production.local
 .env.local
 
+# OpenCode local secrets (API keys; opencode.jsonc reads them via {file:...})
+.secrets/
+
 # caches
 .eslintcache
 .cache

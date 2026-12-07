@@ -1,0 +1,45 @@
+{
+  "id": "GHSA-5mg8-w22w-w3hm",
+  "modified": "2024-11-15T22:25:53Z",
+  "published": "2024-11-08T05:15:00Z",
+  "summary": "Prototype pollution in example-package",
+  "details": "example-package before 1.0.1 merges untrusted input into Object.prototype.",
+  "aliases": ["CVE-2024-00001"],
+  "severity": [
+    {
+      "type": "CVSS_V3",
+      "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    },
+    {
+      "type": "CVSS_V4",
+      "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+    }
+  ],
+  "affected": [
+    {
+      "package": {
+        "name": "example-package",
+        "ecosystem": "npm",
+        "purl": "pkg:npm/example-package"
+      },
+      "versions": ["1.0.0"],
+      "ranges": [
+        {
+          "type": "SEMVER",
+          "events": [{ "introduced": "0" }, { "fixed": "1.0.1" }]
+        }
+      ]
+    }
+  ],
+  "references": [
+    {
+      "type": "ADVISORY",
+      "url": "https://github.com/advisories/GHSA-5mg8-w22w-w3hm"
+    }
+  ],
+  "database_specific": {
+    "severity": "HIGH",
+    "github_reviewed": true,
+    "cwe_ids": ["CWE-1321"]
+  }
+}

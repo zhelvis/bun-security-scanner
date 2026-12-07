@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "sense": {
+      "name": "Sense AI",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://ai.sense-team.ru/v1",
+        "apiKey": "{file:.secrets/llm-key}",
+      },
+      "models": {
+        "sense": {
+          "name": "Sense AI",
+          "limit": {
+            "context": 256000,
+          },
+        },
+      },
+    },
+  },
+}

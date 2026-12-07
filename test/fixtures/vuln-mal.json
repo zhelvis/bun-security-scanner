@@ -1,0 +1,19 @@
+{
+  "id": "MAL-2025-20690",
+  "modified": "2025-06-01T00:00:00Z",
+  "summary": "Malicious code in example-package",
+  "details": "This version of example-package obfuscates and exfiltrates environment variables.",
+  "affected": [
+    {
+      "package": {
+        "name": "example-package",
+        "ecosystem": "npm",
+        "purl": "pkg:npm/example-package"
+      },
+      "versions": ["9.9.9"]
+    }
+  ],
+  "database_specific": {
+    "malicious-packages-origins": null
+  }
+}
