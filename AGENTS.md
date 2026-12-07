@@ -1,74 +1,77 @@
-# AGENTS.md — правила работы с bun-security-scanner
+# AGENTS.md — how to work in the bun-security-scanner repository
 
-Сканер безопасности для `bun install`: проверяет пакеты через OSV API и возвращает
-`Bun.Security.Advisory[]`. Пакет публикуется в npm как `@zhelvis/bun-security-scanner`.
-Основной вход — `src/index.ts`; OSV-клиент генерируется в `src/client`.
+A security scanner for `bun install`: it checks packages through the OSV API and returns
+`Bun.Security.Advisory[]`. Published on npm as `@zhelvis/bun-security-scanner`. The entry point is
+`src/index.ts`; the OSV client is generated into `src/client`.
 
-## Команды
+## Commands
 
 ```bash
 bun install
-bun run generate     # генерирует src/client; нужен до lint/test/build
+bun run generate     # generates src/client; required before lint/test/build
 bun run fmt:check
-bun run lint         # type-aware (oxlint + tsgolint): ловит и ошибки типов
+bun run lint         # type-aware (oxlint + tsgolint): also reports type errors
 bun run test
 bun run build        # rolldown -> dist/
 ```
 
-- Только Bun. `npm`/`npx` в командах и документации — ошибка.
-- Отдельный `tsc --noEmit` не нужен: `bun run lint` уже проверяет типы через
-  `typeAware`/`typeCheck`. `typescript` в devDependencies держится ради
-  `@hey-api/openapi-ts`, которому нужен JS API компилятора (в TS 7 его нет).
-- Перед PR прогонять тот же набор, что и CI (`.github/workflows/ci.yml`).
-- `src/client` генерируется и лежит в `.gitignore`: не редактировать руками и не
-  коммитить. В CI генерация запускается до lint/test/build.
-- Тесты не ходят в сеть: OSV мокируется через `createScanner({ fetch })`, записи
-  лежат в `test/fixtures`.
-- `dist/` не коммитится.
+- Bun only. `npm`/`npx` in commands or documentation is a mistake.
+- No separate `tsc --noEmit`: `bun run lint` already checks types through `typeAware`/`typeCheck`.
+  `typescript` stays in devDependencies for `@hey-api/openapi-ts`, which needs the compiler JS API
+  that the native TS 7 package does not expose.
+- Before a PR, run the same set CI runs (`.github/workflows/ci.yml`).
+- `src/client` is generated and gitignored: never edit it by hand, never commit it. CI generates it
+  before lint/test/build.
+- Tests never reach the network: OSV is mocked through `createScanner({ fetch })`, and recorded
+  payloads live in `test/fixtures`.
+- `dist/` is not committed.
 
-## Архитектура
+## Architecture
 
-- `src/index.ts` — экспорт `scanner` и оркестрация скана.
-- `openapi-ts.config.ts` — генерация клиента из OSV OpenAPI
+- `src/index.ts` — exports `scanner` and orchestrates the scan.
+- `openapi-ts.config.ts` — generates the client from the OSV OpenAPI spec
   (`https://osv.dev/docs/osv_service_v1.swagger.json`).
-- `rolldown.config.ts` — сборка ESM; `valibot` и `node:path` вынесены в external.
-- Конфиг сканера: `bun-security-scanner.json`; путь переопределяется через
-  `BSS_CONFIG_PATH`.
-- `valibot` — валидация конфига и ответов; `typescript` — peer-зависимости.
+- `rolldown.config.ts` — ESM build; `valibot` and `node:path` are external.
+- Scanner config: `bun-security-scanner.json`; the path is overridden with `BSS_CONFIG_PATH`.
+- `valibot` validates the config and API responses and is a runtime peer dependency; `typescript` is
+  a devDependency used by the generator only.
 
-## Инварианты
+## Invariants
 
-- **Fail-closed.** Ошибка OSV API, сети, пагинации или невалидный конфиг должны
-  блокировать установку, а не возвращать пустой список.
-- **Пагинация OSV.** `querybatch` может вернуть `next_page_token` для отдельных
-  запросов. Повторный запрос делается только для этих запросов с их `page_token`;
-  соответствие «пакет → уязвимости» сохраняется.
-- **Привязка advisory.** Пакет в advisory берётся из запроса, а не из `affected[0]`.
-- **Severity.** Дефолтный порог блокировки — `high`; неизвестная severity — `warn`;
-  `MAL-*` всегда `critical`; CVSS v3 и v4 поддерживаются.
-- **Конфиг.** `excludes` сохраняет текущий формат; новые поля (`block`, `onUnknown`)
-  валидируются и документируются в README.
-- **Секреты.** API-ключи только в `.secrets/` (gitignored) или env; в конфигах —
-  ссылки `{file:...}` / `{env:...}`.
+These are requirements for the scanner, not all of them implemented yet; open issues track the rest.
 
-## Git и PR
+- **Fail-closed.** OSV API, network, pagination, and invalid-config errors must block installation
+  instead of returning an empty list.
+- **OSV pagination.** `querybatch` can return `next_page_token` for individual queries. Only those
+  queries are re-sent, each with its own `page_token`, and the package-to-vulnerabilities mapping is
+  preserved.
+- **Advisory attribution.** The package of an advisory comes from the request, not from
+  `affected[0]`.
+- **Severity.** The default blocking threshold is `high`; unknown severity degrades to `warn`;
+  `MAL-*` is always `critical`; CVSS v3 and v4 vectors must be supported.
+- **Config.** `excludes` keeps its current shape; new fields (`block`, `onUnknown`) are validated and
+  documented in the README.
+- **Secrets.** API keys live in `.secrets/` (gitignored) or the environment; config files reference
+  them through `{file:...}` / `{env:...}`.
 
-- Ветка `type/имя`, коммиты в Conventional Commits.
-- В PR указывать `Closes #N`.
-- Язык репозитория — английский: заголовки и тела issues, тексты PR, сообщения
-  коммитов, комментарии в коде, `README.md`.
-- CI обязан оставаться зелёным: он проверяет генерацию, формат, lint (он же
-  проверяет типы), тесты и сборку.
-- Не коммитить `src/client`, `dist`, `.secrets`, `*.tgz`.
+## Git and PRs
 
-## Документация
+- Branch `type/name`, Conventional Commits.
+- Reference the issue in the PR (`Closes #N`).
+- Everything committed is written in English: issue titles and bodies, PR descriptions, commit
+  messages, code comments, `README.md`, `AGENTS.md`.
+- CI must stay green: it checks generation, formatting, lint (which also checks types), tests, and
+  the build.
+- Do not commit `src/client`, `dist`, `.secrets`, `*.tgz`.
 
-- `README.md` — источник правды по использованию и конфигу.
-- Актуальный план работ — в открытых GitHub issues.
-- Не дублировать один и тот же факт в нескольких документах.
+## Documentation
+
+- `README.md` is the source of truth for usage and configuration.
+- The current work plan lives in open GitHub issues.
+- Do not duplicate the same fact across several documents.
 
 ## OpenCode
 
-- `opencode.jsonc` подключает провайдера Sense AI; ключ читается из
-  `.secrets/llm-key` через `{file:...}`.
-- `.secrets/` в `.gitignore`: ключ не коммитится и не вставляется в тексты.
+- `opencode.jsonc` wires the Sense AI provider; the key is read from `.secrets/llm-key` through
+  `{file:...}`.
+- `.secrets/` is gitignored: the key is never committed and never pasted into texts.
