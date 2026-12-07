@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createScanner } from "../src/index";
+import { OsvError } from "../src/osv";
 import { createOsvMock, loadFixture, packageFixture, vulnerabilityFixture } from "./helpers/osv";
 import { rejection } from "./helpers/rejection";
 
@@ -133,14 +134,18 @@ describe("scan", () => {
     expect(mock.vulnCalls()).toEqual([]);
   });
 
-  test("returns no advisories when the batch response is missing", async () => {
+  test("fails closed when the batch response carries no results", async () => {
     const mock = createOsvMock({ batch: [{}] });
 
-    const advisories = await createScanner({ fetch: mock.fetch }).scan({
-      packages: [packageFixture("example-package", "1.0.0")],
-    });
+    const failure = await rejection(
+      createScanner({ fetch: mock.fetch, osv: { maxRetries: 0 } }).scan({
+        packages: [packageFixture("example-package", "1.0.0")],
+      }),
+    );
 
-    expect(advisories).toEqual([]);
+    // A response we cannot read is not a clean project.
+    expect(failure).toBeInstanceOf(OsvError);
+    expect(String(failure)).toMatch(/no results/);
   });
 
   test("looks up every reported vulnerability", async () => {
@@ -216,13 +221,53 @@ describe("scan", () => {
     ]);
   });
 
-  test("skips vulnerabilities the detail lookup cannot resolve", async () => {
+  test("queries a package once when Bun lists it twice", async () => {
     const mock = createOsvMock({
       batch: [
         {
           results: [
             { vulns: [{ id: "GHSA-aaaa-aaaa-aaaa", modified: "2024-11-15T22:25:53Z" }] },
-            { vulns: [{ id: "GHSA-404-404-404", modified: "2024-11-15T22:25:53Z" }] },
+            { vulns: [] },
+          ],
+        },
+      ],
+      vulnerabilities: {
+        "GHSA-aaaa-aaaa-aaaa": vulnerabilityFixture({
+          id: "GHSA-aaaa-aaaa-aaaa",
+          package: "example-package",
+        }),
+      },
+    });
+
+    const advisories = await createScanner({ fetch: mock.fetch }).scan({
+      packages: [
+        packageFixture("example-package", "1.0.0"),
+        packageFixture("example-package", "1.0.0"),
+        packageFixture("other-package", "1.0.0"),
+      ],
+    });
+
+    // The duplicate is collapsed before the request, so it is neither queried nor reported twice.
+    expect(mock.batchCalls()[0]?.body).toEqual({
+      queries: [
+        { version: "1.0.0", package: { name: "example-package", ecosystem: "npm" } },
+        { version: "1.0.0", package: { name: "other-package", ecosystem: "npm" } },
+      ],
+    });
+    expect(advisories).toHaveLength(1);
+  });
+
+  test("skips vulnerabilities the detail lookup cannot resolve", async () => {
+    const mock = createOsvMock({
+      batch: [
+        {
+          results: [
+            {
+              vulns: [
+                { id: "GHSA-aaaa-aaaa-aaaa", modified: "2024-11-15T22:25:53Z" },
+                { id: "GHSA-404-404-404", modified: "2024-11-15T22:25:53Z" },
+              ],
+            },
           ],
         },
       ],
@@ -296,11 +341,13 @@ describe("scan", () => {
     const mock = createOsvMock({ status: 500 });
 
     const failure = await rejection(
-      createScanner({ fetch: mock.fetch }).scan({
+      createScanner({ fetch: mock.fetch, osv: { maxRetries: 0 } }).scan({
         packages: [packageFixture("example-package", "1.0.0")],
       }),
     );
 
+    expect(failure).toBeInstanceOf(OsvError);
+    expect((failure as OsvError).context).toBe("POST /v1/querybatch");
     expect(String(failure)).toMatch(/OSV request failed/);
   });
 
@@ -311,11 +358,33 @@ describe("scan", () => {
     });
 
     const failure = await rejection(
-      createScanner({ fetch: mock.fetch }).scan({
+      createScanner({ fetch: mock.fetch, osv: { maxRetries: 0 } }).scan({
         packages: [packageFixture("example-package", "1.0.0")],
       }),
     );
 
-    expect(String(failure)).toMatch(/vulns\/GHSA-aaaa-aaaa-aaaa/);
+    expect(failure).toBeInstanceOf(OsvError);
+    expect((failure as OsvError).context).toBe("GET /v1/vulns/GHSA-aaaa-aaaa-aaaa");
+  });
+
+  test("recovers from a transient OSV failure without failing the install", async () => {
+    const mock = createOsvMock({
+      batch: [{ results: [{ vulns: [{ id: "GHSA-aaaa-aaaa-aaaa" }] }] }],
+      vulnerabilityFailures: 1,
+      failureStatus: 429,
+      vulnerabilities: {
+        "GHSA-aaaa-aaaa-aaaa": vulnerabilityFixture({
+          id: "GHSA-aaaa-aaaa-aaaa",
+          package: "example-package",
+        }),
+      },
+    });
+
+    const advisories = await createScanner({ fetch: mock.fetch, osv: { retryDelayMs: 0 } }).scan({
+      packages: [packageFixture("example-package", "1.0.0")],
+    });
+
+    expect(mock.vulnCalls()).toHaveLength(2);
+    expect(advisories.map((advisory) => advisory.package)).toEqual(["example-package"]);
   });
 });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createScanner } from "../src/index";
 import { createOsvMock, packageFixture } from "./helpers/osv";
+import { rejection } from "./helpers/rejection";
 
 let dir: string;
 let configPath: string;
@@ -48,7 +49,7 @@ describe("configuration", () => {
       configPath,
       JSON.stringify({ excludes: [{ name: "safe-package", version: "2.0.0" }] }),
     );
-    const mock = createOsvMock({ batch: [{ results: [{}, {}] }] });
+    const mock = createOsvMock({ batch: [{ results: [{}] }] });
 
     await createScanner({ fetch: mock.fetch }).scan({
       packages: [
@@ -65,7 +66,7 @@ describe("configuration", () => {
       configPath,
       JSON.stringify({ excludes: [{ name: "safe-package", version: "2.0.0" }] }),
     );
-    const mock = createOsvMock({ batch: [{ results: [{}, {}] }] });
+    const mock = createOsvMock({ batch: [{ results: [{}] }] });
 
     await createScanner({ fetch: mock.fetch }).scan({
       packages: [packageFixture("safe-package", "1.9.0"), packageFixture("safe-package", "2.0.0")],
@@ -91,31 +92,30 @@ describe("configuration", () => {
 
   test("rejects the scan when the config has an unexpected shape", async () => {
     await Bun.write(configPath, JSON.stringify({ excludes: "safe-package" }));
+    const mock = createOsvMock();
 
-    let error: unknown;
-    try {
-      await createScanner({ fetch: createOsvMock().fetch }).scan({
+    const failure = await rejection(
+      createScanner({ fetch: mock.fetch }).scan({
         packages: [packageFixture("example-package", "1.0.0")],
-      });
-    } catch (cause) {
-      error = cause;
-    }
+      }),
+    );
 
-    expect(error).toBeInstanceOf(Error);
+    // An unusable config must block the install, not fall back to the defaults.
+    expect(failure).toBeInstanceOf(Error);
+    expect(mock.calls).toEqual([]);
   });
 
   test("rejects the scan when the config is not valid JSON", async () => {
     await Bun.write(configPath, "{ not json");
+    const mock = createOsvMock();
 
-    let error: unknown;
-    try {
-      await createScanner({ fetch: createOsvMock().fetch }).scan({
+    const failure = await rejection(
+      createScanner({ fetch: mock.fetch }).scan({
         packages: [packageFixture("example-package", "1.0.0")],
-      });
-    } catch (cause) {
-      error = cause;
-    }
+      }),
+    );
 
-    expect(error).toBeInstanceOf(Error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(mock.calls).toEqual([]);
   });
 });
