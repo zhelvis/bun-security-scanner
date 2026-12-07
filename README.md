@@ -55,25 +55,31 @@ If no config file exists, the scanner runs without exclusions.
 bun install
 ```
 
-2. Generate SDK from OSV API OpenAPI spec
+2. Generate the OSV API client into `src/client` (gitignored, must exist before lint/test/build)
 
 ```sh
-bun run openapi-ts
+bun run generate
 ```
 
-3. Build ESM module
+3. Run checks — the same set CI runs
+
+```sh
+bun run fmt:check
+bun run lint
+bun run typecheck
+bun run test
+```
+
+4. Build ESM module
 
 ```sh
 bun run build
 ```
 
-4. Lint code
+Tests replace `fetch` with a mock, so they run without network access. OSV payloads used by
+tests live in `test/fixtures`.
 
-```sh
-bun run lint
-```
-
-5. Format code
+Format sources with:
 
 ```sh
 bun run fmt

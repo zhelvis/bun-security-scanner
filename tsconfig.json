@@ -1,7 +1,8 @@
 {
   "compilerOptions": {
     // Environment setup & latest features
-    "lib": ["ESNext"],
+    // DOM is needed for global types the generated OSV client refers to (BodyInit).
+    "lib": ["ESNext", "DOM"],
     "types": ["bun"],
     "target": "ESNext",
     "module": "Preserve",
