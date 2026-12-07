@@ -10,7 +10,6 @@
     "generate": "openapi-ts",
     "build": "rolldown -c rolldown.config.ts",
     "lint": "oxlint",
-    "typecheck": "tsc --noEmit",
     "test": "bun test",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check"

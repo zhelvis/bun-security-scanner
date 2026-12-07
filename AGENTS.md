@@ -8,18 +8,20 @@
 
 ```bash
 bun install
-bun run generate     # генерирует src/client; нужен до lint/typecheck/test/build
+bun run generate     # генерирует src/client; нужен до lint/test/build
 bun run fmt:check
-bun run lint
-bun run typecheck
+bun run lint         # type-aware (oxlint + tsgolint): ловит и ошибки типов
 bun run test
 bun run build        # rolldown -> dist/
 ```
 
 - Только Bun. `npm`/`npx` в командах и документации — ошибка.
+- Отдельный `tsc --noEmit` не нужен: `bun run lint` уже проверяет типы через
+  `typeAware`/`typeCheck`. `typescript` в devDependencies держится ради
+  `@hey-api/openapi-ts`, которому нужен JS API компилятора (в TS 7 его нет).
 - Перед PR прогонять тот же набор, что и CI (`.github/workflows/ci.yml`).
 - `src/client` генерируется и лежит в `.gitignore`: не редактировать руками и не
-  коммитить. В CI генерация запускается до lint/typecheck/test/build.
+  коммитить. В CI генерация запускается до lint/test/build.
 - Тесты не ходят в сеть: OSV мокируется через `createScanner({ fetch })`, записи
   лежат в `test/fixtures`.
 - `dist/` не коммитится.
@@ -53,7 +55,8 @@ bun run build        # rolldown -> dist/
 
 - Ветка `type/имя`, коммиты в Conventional Commits.
 - В PR указывать `Closes #N`.
-- CI обязан оставаться зелёным: он проверяет генерацию, формат, lint, типы, тесты и сборку.
+- CI обязан оставаться зелёным: он проверяет генерацию, формат, lint (он же
+  проверяет типы), тесты и сборку.
 - Не коммитить `src/client`, `dist`, `.secrets`, `*.tgz`.
 
 ## Документация

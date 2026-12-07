@@ -66,9 +66,10 @@ bun run generate
 ```sh
 bun run fmt:check
 bun run lint
-bun run typecheck
 bun run test
 ```
+
+`bun run lint` is type-aware (oxlint with tsgolint), so it also reports type errors.
 
 4. Build ESM module
 
