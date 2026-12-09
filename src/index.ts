@@ -2,6 +2,7 @@ import path from "node:path";
 import * as v from "valibot";
 import type { V1Query } from "./client/types.gen";
 import { createOsvClient, OsvError, type OsvClientOptions } from "./osv";
+import { advisoryDescription, assessSeverity } from "./severity";
 
 /**
  * The CVSS helpers are part of the public surface: the severity policy that turns an advisory into
@@ -14,6 +15,16 @@ export {
   type CvssScore,
   type CvssVersion,
 } from "./cvss";
+export {
+  advisoryDescription,
+  advisoryLevel,
+  assessSeverity,
+  DEFAULT_THRESHOLD,
+  type Severity,
+  type SeverityAssessment,
+  type SeveritySource,
+  type SeverityTarget,
+} from "./severity";
 
 const packageSchema = v.object({
   name: v.string(),
@@ -137,9 +148,16 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
 
       const records = await osv.getVulnerabilities(everyId(hits));
       const advisories: Bun.Security.Advisory[] = [];
+      const reported = new Set<string>();
 
       for (const hit of hits) {
         for (const id of hit.ids) {
+          // OSV may answer the same query with an id twice, and the same package can be reached
+          // through two targets whose versions differ only in spelling. One line per finding.
+          if (!reported.add(`${key(hit.name, hit.version)}\u0000${id}`)) {
+            continue;
+          }
+
           const record = records.get(id);
 
           // A missing record is an id that went stale between the two calls, and a withdrawn one
@@ -148,14 +166,15 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
             continue;
           }
 
+          // Severity is resolved for the package we asked about, and the advisory is attributed to
+          // it, rather than to affected[0], which may blame a different package entirely.
+          const assessment = assessSeverity(record, hit);
+
           advisories.push({
-            // Every OSV hit is fatal until severity assessment lands in #2.
-            level: "fatal",
-            // The vulnerability was reported for the package we asked about, so attribute the
-            // advisory to it rather than to affected[0], which may blame a different package.
+            level: assessment.level,
             package: hit.name,
             url: `https://osv.dev/vulnerability/${id}`,
-            description: record.summary ?? null,
+            description: advisoryDescription(record.summary, assessment),
           });
         }
       }

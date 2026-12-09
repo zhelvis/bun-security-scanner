@@ -29,6 +29,7 @@ bun run build        # rolldown -> dist/
 ## Architecture
 
 - `src/index.ts` — exports `scanner` and orchestrates the scan.
+- `src/severity.ts` — resolves an OSV record to a `Severity` and maps it to a Bun advisory level.
 - `src/cvss.ts` — scores a CVSS v3/v4 vector; `src/cvss-v4-tables.ts` is the data it reads,
   generated from FIRST's reference calculator with `bun run generate:cvss` and never edited by hand.
 - `openapi-ts.config.ts` — generates the client from the OSV OpenAPI spec
