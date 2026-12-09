@@ -17,10 +17,6 @@ function query(name: string, version = "1.0.0"): V1Query {
   return { version, package: { name, ecosystem: "npm" } };
 }
 
-function idsOf(vulns: Array<{ id?: string }>): string[] {
-  return vulns.map((vuln) => vuln.id ?? "");
-}
-
 function sentQueries(call: OsvCall | undefined): V1Query[] {
   return (call?.body as { queries?: V1Query[] } | undefined)?.queries ?? [];
 }
@@ -59,7 +55,7 @@ describe("queryBatch", () => {
 
     const results = await client(mock).queryBatch([query("a"), query("b"), query("c")]);
 
-    expect(results.map(idsOf)).toEqual([
+    expect(results).toEqual([
       ["GHSA-aaaa-aaaa-aaaa"],
       [],
       ["GHSA-bbbb-bbbb-bbbb", "GHSA-cccc-cccc-cccc"],
@@ -84,7 +80,7 @@ describe("queryBatch", () => {
 
     expect(batches).toHaveLength(2);
     expect(sentQueries(batches[1])).toEqual([{ ...query("a"), page_token: "page-2" }]);
-    expect(results.map(idsOf)).toEqual([
+    expect(results).toEqual([
       ["GHSA-aaaa-aaaa-aaaa", "GHSA-cccc-cccc-cccc"],
       ["GHSA-bbbb-bbbb-bbbb"],
     ]);
@@ -135,7 +131,7 @@ describe("queryBatch", () => {
     expect(sentQueries(batches[1])).toEqual([query(`package-${MAX_QUERIES_PER_REQUEST}`)]);
     expect(results).toHaveLength(MAX_QUERIES_PER_REQUEST + 1);
     expect(results[0]).toEqual([]);
-    expect(results[MAX_QUERIES_PER_REQUEST]).toEqual([{ id: "GHSA-last-last-last" }]);
+    expect(results[MAX_QUERIES_PER_REQUEST]).toEqual(["GHSA-last-last-last"]);
   });
 
   test("rejects a response without results instead of reporting a clean project", async () => {
@@ -181,7 +177,7 @@ describe("queryBatch", () => {
     const results = await retryingClient(mock).queryBatch([query("a")]);
 
     expect(mock.batchCalls()).toHaveLength(3);
-    expect(results.map(idsOf)).toEqual([["GHSA-aaaa-aaaa-aaaa"]]);
+    expect(results).toEqual([["GHSA-aaaa-aaaa-aaaa"]]);
   });
 
   test("fails closed once the retries are exhausted", async () => {

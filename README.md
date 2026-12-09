@@ -71,9 +71,14 @@ defaults; `createScanner()` accepts overrides under `osv`.
 | ------------------------------------------ | -------------------------------- |
 | Queries per `POST /v1/querybatch` request  | 1000                             |
 | Pages followed per query                   | 32                               |
-| Parallel `GET /v1/vulns/{id}` requests     | 10                               |
+| Parallel `POST /v1/querybatch` requests    | 4                                |
+| Parallel `GET /v1/vulns/{id}` requests     | 24                               |
 | Timeout per request                        | 10 s                             |
 | Retries on HTTP 429/5xx and network errors | 2, backoff from 250 ms, doubling |
+
+`GET /v1/vulns/{id}` is the expensive call: a record request costs around 200 ms and
+`api.osv.dev` answers roughly 60–70 of them per second before each one slows down, which is why
+the pool is sized at 24 rather than as high as possible.
 
 A `next_page_token` that repeats itself, or a query that keeps returning one, aborts the scan
 instead of looping forever.

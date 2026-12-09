@@ -38,31 +38,37 @@ interface Target {
 function collectTargets(packages: Bun.Security.Package[], excludes: Target[]): Target[] {
   const targets: Target[] = [];
   const seen = new Set<string>();
+  const excluded = new Set(excludes.map((exclusion) => key(exclusion.name, exclusion.version)));
 
   for (const pkg of packages) {
-    if (
-      excludes.some((exclusion) => exclusion.name === pkg.name && exclusion.version === pkg.version)
-    ) {
+    const target = key(pkg.name, pkg.version);
+
+    if (excluded.has(target) || seen.has(target)) {
       continue;
     }
 
-    const key = `${pkg.name}\u0000${pkg.version}`;
-
-    if (seen.has(key)) {
-      continue;
-    }
-
-    seen.add(key);
+    seen.add(target);
     targets.push({ name: pkg.name, version: pkg.version });
   }
 
   return targets;
 }
 
+function key(name: string, version: string): string {
+  return `${name}\u0000${version}`;
+}
+
 interface Hit {
   name: string;
   version: string;
   ids: string[];
+}
+
+/** Chains the ids of every hit without copying them into an array of their own. */
+function* everyId(hits: Hit[]): Generator<string> {
+  for (const hit of hits) {
+    yield* hit.ids;
+  }
 }
 
 export interface ScannerOptions {
@@ -97,39 +103,27 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
         },
       }));
 
-      const vulnsByTarget = await osv.queryBatch(queries);
+      const idsByTarget = await osv.queryBatch(queries);
       const hits: Hit[] = [];
-      const requested: string[] = [];
 
       for (const [index, target] of targets.entries()) {
-        const vulns = vulnsByTarget[index];
+        const ids = idsByTarget[index];
 
-        if (!vulns) {
-          // `queryBatch` promises one result set per query, in query order.
-          throw new OsvError("queryBatch", `no result set for ${target.name}@${target.version}`);
+        if (!ids) {
+          // `queryBatch` promises one id list per query, in query order.
+          throw new OsvError("queryBatch", `no result for ${target.name}@${target.version}`);
         }
 
-        const ids = new Set<string>();
-
-        for (const vuln of vulns) {
-          if (vuln.id) {
-            ids.add(vuln.id);
-          }
+        if (ids.length > 0) {
+          hits.push({ ...target, ids });
         }
-
-        if (ids.size === 0) {
-          continue;
-        }
-
-        hits.push({ ...target, ids: [...ids] });
-        requested.push(...ids);
       }
 
-      if (requested.length === 0) {
+      if (hits.length === 0) {
         return [];
       }
 
-      const records = await osv.getVulnerabilities(requested);
+      const records = await osv.getVulnerabilities(everyId(hits));
       const advisories: Bun.Security.Advisory[] = [];
 
       for (const hit of hits) {

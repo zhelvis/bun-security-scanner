@@ -20,8 +20,17 @@ export const MAX_QUERIES_PER_REQUEST = 1000;
  */
 export const MAX_PAGES_PER_QUERY = 32;
 
-/** Parallel `GET /v1/vulns/{id}` requests. */
-export const DETAIL_CONCURRENCY = 10;
+/** Independent `POST /v1/querybatch` requests allowed at a time. */
+export const CHUNK_CONCURRENCY = 4;
+
+/**
+ * Parallel `GET /v1/vulns/{id}` requests.
+ *
+ * A record request takes roughly 200 ms from a warm client and `api.osv.dev` answers about 60–70
+ * of them per second before per-request latency starts growing, so this sits below that ceiling:
+ * higher values measured no faster scans and only added rate-limit risk.
+ */
+export const DETAIL_CONCURRENCY = 24;
 
 /** A hung connection must block `bun install` forever, so every request is bounded by time. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -41,12 +50,16 @@ export interface OsvClientOptions {
    * reaching for the network.
    */
   fetch?: typeof fetch;
+  /** OSV API origin; override it to point at a mirror or a proxy. */
+  baseUrl?: string;
   /** Per-request timeout. `0` disables it. */
   requestTimeoutMs?: number;
   /** Retries on top of the first attempt, for transient failures only. */
   maxRetries?: number;
   /** First backoff interval; each retry doubles it. */
   retryDelayMs?: number;
+  /** Parallel `GET /v1/vulns/{id}` requests. */
+  detailConcurrency?: number;
 }
 
 /**
@@ -67,10 +80,10 @@ export class OsvError extends Error {
 
 export interface OsvClient {
   /**
-   * Vulnerabilities for every query, aligned with the order of `queries`. Pages returned through
-   * `next_page_token` are merged into their own query.
+   * Vulnerability ids of every query, aligned with the order of `queries` and free of duplicates.
+   * Pages returned through `next_page_token` are merged into their own query.
    */
-  queryBatch(queries: V1Query[]): Promise<OsvVulnerability[][]>;
+  queryBatch(queries: V1Query[]): Promise<string[][]>;
   /**
    * Records by id. Ids OSV no longer serves (HTTP 404) are omitted, because the record went stale
    * between the batch call and the lookup; any other failure rejects.
@@ -84,7 +97,7 @@ interface PendingQuery {
   query: V1Query;
   /**
    * Tokens already served for this query. A token that comes back a second time means the cursor
-   * stopped advancing, so continuing would loop forever and grow `collected` without bound.
+   * stopped advancing, so continuing would loop forever and grow the accumulator without bound.
    */
   tokens: Set<string>;
 }
@@ -144,15 +157,57 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
+/**
+ * Runs `worker` over `items` with at most `limit` of them in flight, taking items off the shared
+ * cursor without allocating a queue. The first rejection stops the other workers instead of
+ * letting them walk the rest of the list after the caller has already failed.
+ */
+async function pool<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let cursor = 0;
+  let failed = false;
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failed) {
+      const index = cursor;
+      cursor += 1;
+
+      if (index >= items.length) {
+        return;
+      }
+
+      const item = items[index];
+
+      if (item === undefined) {
+        continue;
+      }
+
+      try {
+        await worker(item);
+      } catch (cause) {
+        failed = true;
+        throw cause;
+      }
+    }
+  });
+
+  await Promise.all(workers);
+}
+
 export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
   const {
     fetch: fetchImpl = globalThis.fetch,
+    baseUrl = OSV_BASE_URL,
     requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     maxRetries = DEFAULT_MAX_RETRIES,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    detailConcurrency = DETAIL_CONCURRENCY,
   } = options;
 
-  const client = createClient({ baseUrl: OSV_BASE_URL, fetch: fetchImpl });
+  const client = createClient({ baseUrl, fetch: fetchImpl });
 
   /**
    * Sends one request, retrying transient failures. The caller receives a successful response or
@@ -182,152 +237,140 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
     }
   }
 
-  async function queryBatch(queries: V1Query[]): Promise<OsvVulnerability[][]> {
-    const collected: OsvVulnerability[][] = queries.map(() => []);
+  /**
+   * Walks the pages of one chunk, adding every id to the accumulator of the query it belongs to.
+   * Chunks are independent, so they run concurrently and only the queries that received a token
+   * are re-sent, each with its own `page_token`.
+   */
+  async function collectChunk(chunk: PendingQuery[], collected: Set<string>[]): Promise<void> {
+    let pending = chunk;
+    let pages = 0;
+
+    while (pending.length > 0) {
+      if (pages >= MAX_PAGES_PER_QUERY) {
+        throw new OsvError(
+          BATCH_CONTEXT,
+          `kept returning next_page_token after ${MAX_PAGES_PER_QUERY} pages, aborting instead of looping forever`,
+        );
+      }
+
+      pages += 1;
+
+      const note = `page ${pages} of the chunk starting at query ${chunk[0]?.index ?? 0}`;
+      const { data } = await attempt(
+        BATCH_CONTEXT,
+        (signal) =>
+          osvQueryAffectedBatch({
+            client,
+            body: { queries: pending.map((entry) => entry.query) },
+            signal,
+          }),
+        undefined,
+        note,
+      );
+
+      const returned = data?.results;
+
+      // OSV guarantees one result per query, in input order, so anything else means the answer
+      // is unusable. Accepting it would report a broken response as "no vulnerabilities".
+      if (!returned) {
+        throw new OsvError(
+          BATCH_CONTEXT,
+          `response carried no results for ${pending.length} queries (${note}): ${JSON.stringify(data)}`,
+        );
+      }
+
+      if (returned.length !== pending.length) {
+        throw new OsvError(
+          BATCH_CONTEXT,
+          `expected ${pending.length} results, got ${returned.length} (${note})`,
+        );
+      }
+
+      const next: PendingQuery[] = [];
+
+      for (const [position, entry] of pending.entries()) {
+        const page = returned[position];
+        const bucket = collected[entry.index];
+
+        if (!page || !bucket) {
+          throw new OsvError(
+            BATCH_CONTEXT,
+            `no result for query ${entry.index} at position ${position} (${note})`,
+          );
+        }
+
+        for (const vuln of page.vulns ?? []) {
+          if (vuln.id) {
+            bucket.add(vuln.id);
+          }
+        }
+
+        if (!page.next_page_token) {
+          continue;
+        }
+
+        if (entry.tokens.has(page.next_page_token)) {
+          throw new OsvError(
+            BATCH_CONTEXT,
+            `repeated next_page_token ${JSON.stringify(page.next_page_token)} for query ${entry.index}, aborting instead of looping forever`,
+          );
+        }
+
+        entry.tokens.add(page.next_page_token);
+
+        next.push({
+          index: entry.index,
+          tokens: entry.tokens,
+          query: { ...entry.query, page_token: page.next_page_token },
+        });
+      }
+
+      pending = next;
+    }
+  }
+
+  async function queryBatch(queries: V1Query[]): Promise<string[][]> {
+    const collected: Set<string>[] = queries.map(() => new Set<string>());
+    const chunks: PendingQuery[][] = [];
 
     for (let offset = 0; offset < queries.length; offset += MAX_QUERIES_PER_REQUEST) {
-      let pending: PendingQuery[] = queries
-        .slice(offset, offset + MAX_QUERIES_PER_REQUEST)
-        .map((query, position) => ({ index: offset + position, query, tokens: new Set<string>() }));
-
-      let pages = 0;
-
-      while (pending.length > 0) {
-        if (pages >= MAX_PAGES_PER_QUERY) {
-          throw new OsvError(
-            BATCH_CONTEXT,
-            `kept returning next_page_token after ${MAX_PAGES_PER_QUERY} pages, aborting instead of looping forever`,
-          );
-        }
-
-        pages += 1;
-
-        const note = `page ${pages} of the chunk starting at query ${offset}`;
-
-        const { data } = await attempt(
-          BATCH_CONTEXT,
-          (signal) =>
-            osvQueryAffectedBatch({
-              client,
-              body: { queries: pending.map((entry) => entry.query) },
-              signal,
-            }),
-          undefined,
-          note,
-        );
-
-        const returned = data?.results;
-
-        // OSV guarantees one result per query, in input order, so anything else means the answer
-        // is unusable. Accepting it would report a broken response as "no vulnerabilities".
-        if (!returned) {
-          throw new OsvError(
-            BATCH_CONTEXT,
-            `response carried no results for ${pending.length} queries (${note}): ${JSON.stringify(data)}`,
-          );
-        }
-
-        if (returned.length !== pending.length) {
-          throw new OsvError(
-            BATCH_CONTEXT,
-            `expected ${pending.length} results, got ${returned.length} (${note})`,
-          );
-        }
-
-        const next: PendingQuery[] = [];
-
-        for (const [position, entry] of pending.entries()) {
-          const page = returned[position];
-
-          if (!page) {
-            throw new OsvError(
-              BATCH_CONTEXT,
-              `no result for query ${entry.index} at position ${position}`,
-            );
-          }
-
-          const bucket = collected[entry.index];
-
-          if (!bucket) {
-            throw new OsvError(BATCH_CONTEXT, `no accumulator for query ${entry.index}`);
-          }
-
-          bucket.push(...(page.vulns ?? []));
-
-          if (!page.next_page_token) {
-            continue;
-          }
-
-          if (entry.tokens.has(page.next_page_token)) {
-            throw new OsvError(
-              BATCH_CONTEXT,
-              `repeated next_page_token ${JSON.stringify(page.next_page_token)} for query ${entry.index}, aborting instead of looping forever`,
-            );
-          }
-
-          entry.tokens.add(page.next_page_token);
-
-          next.push({
-            index: entry.index,
-            tokens: entry.tokens,
-            query: { ...entry.query, page_token: page.next_page_token },
-          });
-        }
-
-        pending = next;
-      }
+      chunks.push(
+        queries.slice(offset, offset + MAX_QUERIES_PER_REQUEST).map((query, position) => ({
+          index: offset + position,
+          query,
+          tokens: new Set<string>(),
+        })),
+      );
     }
 
-    return collected;
+    await pool(chunks, CHUNK_CONCURRENCY, (chunk) => collectChunk(chunk, collected));
+
+    return collected.map((ids) => [...ids]);
   }
 
   async function getVulnerabilities(ids: Iterable<string>): Promise<Map<string, OsvVulnerability>> {
     const unique = [...new Set(ids)];
     const found = new Map<string, OsvVulnerability>();
-    let cursor = 0;
-    let aborted = false;
 
-    const workers = Array.from(
-      { length: Math.min(DETAIL_CONCURRENCY, unique.length) },
-      async (): Promise<void> => {
-        try {
-          while (!aborted) {
-            const id = unique[cursor];
-            cursor += 1;
+    await pool(unique, detailConcurrency, async (id) => {
+      const result = await attempt(
+        `${VULN_CONTEXT}/${id}`,
+        (signal) => osvGetVulnById({ client, path: { id }, signal }),
+        // A record OSV no longer serves is stale data, not a reason to block the install.
+        (response) => response.response?.status === 404,
+      );
 
-            if (id === undefined) {
-              return;
-            }
+      if (result.response?.status === 404) {
+        return;
+      }
 
-            const result = await attempt(
-              `${VULN_CONTEXT}/${id}`,
-              (signal) => osvGetVulnById({ client, path: { id }, signal }),
-              // A record OSV no longer serves is stale data, not a reason to block the install.
-              (response) => response.response?.status === 404,
-            );
+      if (!result.data) {
+        throw new OsvError(`${VULN_CONTEXT}/${id}`, "answered with neither a record nor an error");
+      }
 
-            if (result.response?.status === 404) {
-              continue;
-            }
-
-            if (!result.data) {
-              throw new OsvError(
-                `${VULN_CONTEXT}/${id}`,
-                "answered with neither a record nor an error",
-              );
-            }
-
-            found.set(id, result.data);
-          }
-        } catch (cause) {
-          // Stop the siblings instead of letting them walk the whole queue after the scan failed.
-          aborted = true;
-          throw cause;
-        }
-      },
-    );
-
-    await Promise.all(workers);
+      found.set(id, result.data);
+    });
 
     return found;
   }
