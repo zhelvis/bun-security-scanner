@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createScanner } from "../src/index";
-import { createOsvMock, packageFixture } from "./helpers/osv";
+import { ConfigError, createScanner, getConfig } from "../src/index";
+import type { OsvSeverity } from "../src/client/types.gen";
+import { createOsvMock, packageFixture, severityEntry, vulnerabilityFixture } from "./helpers/osv";
 import { rejection } from "./helpers/rejection";
 
 let dir: string;
@@ -101,7 +102,7 @@ describe("configuration", () => {
     );
 
     // An unusable config must block the install, not fall back to the defaults.
-    expect(failure).toBeInstanceOf(Error);
+    expect(failure).toBeInstanceOf(ConfigError);
     expect(mock.calls).toEqual([]);
   });
 
@@ -115,7 +116,162 @@ describe("configuration", () => {
       }),
     );
 
-    expect(failure).toBeInstanceOf(Error);
+    expect(failure).toBeInstanceOf(ConfigError);
     expect(mock.calls).toEqual([]);
+  });
+
+  /**
+   * The policy is what decides whether an installation stops, so both directions are checked
+   * through a scan rather than through `advisoryLevel` alone: the config has to reach it.
+   */
+  describe("blocking policy", () => {
+    const CRITICAL = [severityEntry("CVSS_V3", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")];
+    const HIGH = [severityEntry("CVSS_V3", "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:H/I:H/A:H")];
+    const MEDIUM = [severityEntry("CVSS_V3", "CVSS:3.1/AV:N/AC:H/PR:L/UI:R/S:U/C:L/I:L/A:L")];
+    const LOW = [severityEntry("CVSS_V3", "CVSS:3.1/AV:L/AC:H/PR:L/UI:R/S:U/C:L/I:N/A:N")];
+    const NONE: OsvSeverity[] = [];
+
+    async function levels(config: unknown, severity: OsvSeverity[]): Promise<("fatal" | "warn")[]> {
+      await Bun.write(configPath, JSON.stringify(config));
+
+      const mock = createOsvMock({
+        batch: [{ results: [{ vulns: [{ id: "GHSA-aaaa-aaaa-aaaa" }] }] }],
+        vulnerabilities: {
+          "GHSA-aaaa-aaaa-aaaa": vulnerabilityFixture({
+            id: "GHSA-aaaa-aaaa-aaaa",
+            package: "example-package",
+            severity,
+          }),
+        },
+      });
+
+      const advisories = await createScanner({ fetch: mock.fetch }).scan({
+        packages: [packageFixture("example-package", "1.0.0")],
+      });
+
+      return advisories.map((advisory) => advisory.level);
+    }
+
+    test("blocks from high when the file says nothing", async () => {
+      expect(await levels({ excludes: [] }, CRITICAL)).toEqual(["fatal"]);
+      expect(await levels({ excludes: [] }, HIGH)).toEqual(["fatal"]);
+      expect(await levels({ excludes: [] }, MEDIUM)).toEqual(["warn"]);
+      expect(await levels({ excludes: [] }, LOW)).toEqual(["warn"]);
+      expect(await levels({ excludes: [] }, NONE)).toEqual(["warn"]);
+    });
+
+    test("block: low stops what the default would only report", async () => {
+      expect(await levels({ block: "low" }, LOW)).toEqual(["fatal"]);
+      expect(await levels({ block: "low" }, NONE)).toEqual(["warn"]);
+    });
+
+    test("block: critical lets a high severity through", async () => {
+      expect(await levels({ block: "critical" }, HIGH)).toEqual(["warn"]);
+      expect(await levels({ block: "critical" }, CRITICAL)).toEqual(["fatal"]);
+    });
+
+    test("onUnknown: fatal stops a record that published no severity", async () => {
+      expect(await levels({ onUnknown: "fatal" }, NONE)).toEqual(["fatal"]);
+      // and only those: a policy about unknown severities must not move a scored one.
+      expect(await levels({ onUnknown: "fatal" }, MEDIUM)).toEqual(["warn"]);
+    });
+
+    test.each([
+      ['{"block": "urgent"}', "block"],
+      ['{"block": ""}', "block"],
+      ['{"block": null}', "block"],
+      ['{"onUnknown": "ignore"}', "onUnknown"],
+      ['{"onUnknown": "unknown"}', "onUnknown"],
+      ['{"block": "high", "onUnknown": "maybe"}', "onUnknown"],
+      ['{"excludes": "safe-package"}', "excludes"],
+      ['{"excludes": [{"name": "safe-package"}]}', "excludes[0].version"],
+      ['{"excludes": [{"name": 1, "version": "1.0.0"}]}', "excludes[0].name"],
+      ["[]", "must be an object"],
+    ])("names the offending key of %s", async (contents, expected) => {
+      await Bun.write(configPath, contents);
+      const mock = createOsvMock();
+
+      const failure = (await rejection(
+        createScanner({ fetch: mock.fetch }).scan({
+          packages: [packageFixture("example-package", "1.0.0")],
+        }),
+      )) as ConfigError;
+
+      expect(failure).toBeInstanceOf(ConfigError);
+      expect(failure.message).toContain(expected);
+      // Fails closed: the request that would have installed the package is never made.
+      expect(mock.calls).toEqual([]);
+    });
+
+    test("says what is missing instead of echoing the validator", async () => {
+      await Bun.write(configPath, '{"excludes": [{"name": "safe-package"}]}');
+      const mock = createOsvMock();
+
+      const failure = (await rejection(
+        createScanner({ fetch: mock.fetch }).scan({
+          packages: [packageFixture("example-package", "1.0.0")],
+        }),
+      )) as ConfigError;
+
+      expect(failure.message).toContain('"excludes[0].version" is required');
+    });
+
+    test("names the file the user has to fix", async () => {
+      await Bun.write(configPath, '{"block": "urgent"}');
+      const mock = createOsvMock();
+
+      const failure = (await rejection(
+        createScanner({ fetch: mock.fetch }).scan({
+          packages: [packageFixture("example-package", "1.0.0")],
+        }),
+      )) as ConfigError;
+
+      expect(failure.configPath).toBe(configPath);
+      expect(failure.message).toContain(configPath);
+    });
+
+    test("says what is wrong with the JSON rather than throwing it raw", async () => {
+      await Bun.write(configPath, "{ not json");
+      const mock = createOsvMock();
+
+      const failure = (await rejection(
+        createScanner({ fetch: mock.fetch }).scan({
+          packages: [packageFixture("example-package", "1.0.0")],
+        }),
+      )) as ConfigError;
+
+      expect(failure.message).toContain("is not valid JSON");
+      expect(failure.cause).toBeInstanceOf(Error);
+    });
+
+    test("getConfig reads the defaults of a file that only excludes", async () => {
+      await Bun.write(configPath, JSON.stringify({ excludes: [] }));
+
+      expect(await getConfig(configPath)).toEqual({
+        excludes: [],
+        block: "high",
+        onUnknown: "warn",
+      });
+    });
+
+    test("getConfig accepts a policy without exclusions", async () => {
+      await Bun.write(configPath, JSON.stringify({ block: "critical", onUnknown: "fatal" }));
+
+      expect(await getConfig(configPath)).toEqual({
+        excludes: [],
+        block: "critical",
+        onUnknown: "fatal",
+      });
+    });
+
+    test("getConfig of a missing file says the defaults rather than failing", async () => {
+      rmSync(configPath, { force: true });
+
+      expect(await getConfig(configPath)).toEqual({
+        excludes: [],
+        block: "high",
+        onUnknown: "warn",
+      });
+    });
   });
 });

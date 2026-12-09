@@ -1,12 +1,11 @@
-import path from "node:path";
-import * as v from "valibot";
 import type { V1Query } from "./client/types.gen";
+import { getConfig, type Exclusion } from "./config";
 import { createOsvClient, OsvError, type OsvClientOptions } from "./osv";
 import { advisoryDescription, assessSeverity } from "./severity";
 
 /**
- * The CVSS helpers are part of the public surface: the severity policy that turns an advisory into
- * a blocking level scores the same vectors a consumer would, and both should agree.
+ * The CVSS and severity helpers are part of the public surface: the policy that turns an advisory
+ * into a blocking level scores the same vectors a consumer would, and both should agree.
  */
 export {
   cvssRatingFor,
@@ -15,39 +14,20 @@ export {
   type CvssScore,
   type CvssVersion,
 } from "./cvss";
+export { type Config, ConfigError, DEFAULT_CONFIG_PATH, type Exclusion, getConfig } from "./config";
 export {
   advisoryDescription,
   advisoryLevel,
   assessSeverity,
-  DEFAULT_THRESHOLD,
+  type BlockLevel,
+  DEFAULT_POLICY,
   type Severity,
   type SeverityAssessment,
+  type SeverityPolicy,
   type SeveritySource,
   type SeverityTarget,
+  type UnknownAction,
 } from "./severity";
-
-const packageSchema = v.object({
-  name: v.string(),
-  version: v.string(),
-});
-
-const configSchema = v.object({
-  excludes: v.optional(v.array(packageSchema), new Array<v.InferOutput<typeof packageSchema>>()),
-});
-
-async function getConfig(
-  source = "./bun-security-scanner.json",
-): Promise<v.InferOutput<typeof configSchema>> {
-  const config = Bun.file(path.resolve(process.cwd(), source));
-
-  if (!(await config.exists())) {
-    return v.getDefaults(configSchema);
-  }
-
-  const json = await config.json();
-
-  return v.parse(configSchema, json);
-}
 
 interface Target {
   name: string;
@@ -58,7 +38,10 @@ interface Target {
  * Packages to ask OSV about: excluded ones are dropped and identical `name@version` entries are
  * collapsed, so a dependency shared by the whole tree is queried and reported once.
  */
-function collectTargets(packages: Bun.Security.Package[], excludes: Target[]): Target[] {
+function collectTargets(
+  packages: Bun.Security.Package[],
+  excludes: readonly Exclusion[],
+): Target[] {
   const targets: Target[] = [];
   const seen = new Set<string>();
   const excluded = new Set(excludes.map((exclusion) => key(exclusion.name, exclusion.version)));
@@ -115,7 +98,7 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
   return {
     version: "1",
     async scan({ packages }) {
-      const config = await getConfig(process.env.BSS_CONFIG_PATH);
+      const config = await getConfig();
       const targets = collectTargets(packages, config.excludes);
 
       const queries: V1Query[] = targets.map((target) => ({
@@ -167,8 +150,9 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
           }
 
           // Severity is resolved for the package we asked about, and the advisory is attributed to
-          // it, rather than to affected[0], which may blame a different package entirely.
-          const assessment = assessSeverity(record, hit);
+          // it, rather than to affected[0], which may blame a different package entirely. The config
+          // is the policy: `block` and `onUnknown` are exactly what `advisoryLevel` asks for.
+          const assessment = assessSeverity(record, hit, config);
 
           advisories.push({
             level: assessment.level,

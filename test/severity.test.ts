@@ -4,8 +4,12 @@ import {
   advisoryDescription,
   advisoryLevel,
   assessSeverity,
+  type BlockLevel,
+  DEFAULT_POLICY,
   type Severity,
+  type SeverityPolicy,
   type SeverityTarget,
+  type UnknownAction,
 } from "../src/severity";
 
 const example: SeverityTarget = { name: "example-package", version: "1.0.0" };
@@ -266,10 +270,52 @@ describe("assessSeverity", () => {
       });
     });
   });
+
+  describe("applies the policy to the severity it resolved", () => {
+    const low = record({ severity: [vector("CVSS_V3", LOW_V3)] });
+
+    test("at the default policy", () => {
+      expect(assessSeverity(low, example, DEFAULT_POLICY)).toMatchObject({
+        severity: "low",
+        level: "warn",
+      });
+      expect(assessSeverity(record(), example, DEFAULT_POLICY)).toMatchObject({
+        severity: "unknown",
+        level: "warn",
+      });
+    });
+
+    test("at a stricter one", () => {
+      const strict: SeverityPolicy = { block: "low", onUnknown: "fatal" };
+
+      expect(assessSeverity(low, example, strict)).toMatchObject({
+        severity: "low",
+        level: "fatal",
+      });
+      expect(assessSeverity(record(), example, strict)).toMatchObject({
+        severity: "unknown",
+        level: "fatal",
+      });
+    });
+
+    test("a malicious record blocks whatever the policy says about unknowns", () => {
+      const lenient: SeverityPolicy = { block: "critical", onUnknown: "warn" };
+
+      expect(assessSeverity(record({ id: "MAL-2025-1" }), example, lenient)).toMatchObject({
+        severity: "critical",
+        level: "fatal",
+      });
+    });
+  });
 });
 
 describe("advisoryLevel", () => {
-  describe("at the default threshold of high", () => {
+  const policy = (block: BlockLevel, onUnknown: UnknownAction = "warn"): SeverityPolicy => ({
+    block,
+    onUnknown,
+  });
+
+  describe("at the default policy, which blocks from high", () => {
     test.each([
       ["critical", "fatal"],
       ["high", "fatal"],
@@ -284,24 +330,38 @@ describe("advisoryLevel", () => {
     ["critical", "critical"],
     ["low", "high"],
     ["medium", "medium"],
-  ] as const)("at a threshold of %s, %s blocks", (threshold, severity) => {
-    expect(advisoryLevel(severity, threshold)).toBe("fatal");
+  ] as const)("blocking from %s, %s is fatal", (block, severity) => {
+    expect(advisoryLevel(severity, policy(block))).toBe("fatal");
   });
 
   test.each([
     ["critical", "high"],
     ["high", "medium"],
     ["medium", "low"],
-  ] as const)("at a threshold of %s, %s only warns", (threshold, severity) => {
-    expect(advisoryLevel(severity, threshold)).toBe("warn");
+  ] as const)("blocking from %s, %s only warns", (block, severity) => {
+    expect(advisoryLevel(severity, policy(block))).toBe("warn");
   });
 
-  test("warns about an unknown severity whatever the threshold", () => {
-    // A record nobody has triaged is not evidence of danger, and blocking on it would stop every
-    // installation that touches an unclassified package.
-    for (const threshold of ["critical", "high", "medium", "low"] as const) {
-      expect(advisoryLevel("unknown", threshold)).toBe("warn");
+  test("every severity blocks once the threshold is at the bottom", () => {
+    for (const severity of ["critical", "high", "medium", "low"] as const) {
+      expect(advisoryLevel(severity, policy("low"))).toBe("fatal");
     }
+  });
+
+  describe("an unknown severity", () => {
+    test("warns by default, because a record nobody triaged is not evidence of danger", () => {
+      expect(advisoryLevel("unknown")).toBe("warn");
+    });
+
+    test("ignores the threshold, which has nothing to compare it against", () => {
+      for (const block of ["critical", "high", "medium", "low"] as const) {
+        expect(advisoryLevel("unknown", policy(block, "warn"))).toBe("warn");
+      }
+    });
+
+    test("blocks when the user asked for no gaps", () => {
+      expect(advisoryLevel("unknown", policy("high", "fatal"))).toBe("fatal");
+    });
   });
 });
 
