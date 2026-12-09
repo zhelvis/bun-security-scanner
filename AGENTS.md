@@ -30,6 +30,8 @@ bun run build        # rolldown -> dist/
 
 - `src/index.ts` — exports `scanner` and orchestrates the scan.
 - `src/config.ts` — valibot schema, defaults and `ConfigError` for `bun-security-scanner.json`.
+- `src/osv.ts` — the only place that knows about OSV: batch queries, pagination, retries, cache.
+- `src/cache.ts` — filesystem cache of OSV records, keyed by `id` + `modified`; never blocks a scan.
 - `src/severity.ts` — resolves an OSV record to a `Severity` and maps it to a Bun advisory level.
 - `src/cvss.ts` — scores a CVSS v3/v4 vector; `src/cvss-v4-tables.ts` is the data it reads,
   generated from FIRST's reference calculator with `bun run generate:cvss` and never edited by hand.
@@ -37,6 +39,8 @@ bun run build        # rolldown -> dist/
   (`https://osv.dev/docs/osv_service_v1.swagger.json`).
 - `rolldown.config.ts` — ESM build; `valibot` and `node:path` are external.
 - Scanner config: `bun-security-scanner.json`; the path is overridden with `BSS_CONFIG_PATH`.
+  Environment: `BSS_CACHE=off` disables the record cache, `BSS_CACHE_DIR` moves it, `BSS_DEBUG=1`
+  prints one line about what the scan did.
 - `valibot` validates the config and API responses and is a runtime peer dependency; `typescript` is
   a devDependency used by the generator only.
 
@@ -51,6 +55,10 @@ These are requirements for the scanner, not all of them implemented yet; open is
   preserved.
 - **Advisory attribution.** The package of an advisory comes from the request, not from
   `affected[0]`.
+- **Cache.** `GET /v1/vulns/{id}` answers are cached by `id` plus the `modified` the batch reported.
+  An unknown or differing stamp means fetch, a record the API no longer serves is evicted, and a cache
+  that cannot be read or written degrades to a miss: it never blocks an installation and never hides an
+  OSV error.
 - **Severity.** The default blocking threshold is `high`; unknown severity degrades to `warn`;
   `MAL-*` is always `critical`; CVSS v3 and v4 vectors must be supported.
 - **Config.** `excludes` keeps its current shape; new fields (`block`, `onUnknown`) are validated and

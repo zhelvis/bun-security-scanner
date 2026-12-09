@@ -1,0 +1,4 @@
+[test]
+# Points the record cache at a temporary directory so a test run never writes fake OSV records into
+# the developer's cache. See test/preload.ts.
+preload = ["./test/preload.ts"]

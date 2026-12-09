@@ -9,6 +9,7 @@ Scanner for Bun's package installation process. Protects your projects from supp
 - Optimized batch requests for fast scans, with pagination so no advisory is dropped
 - Fails closed: an unreachable or broken OSV answer blocks the installation instead of reporting a clean project
 - Blocks on severity, not on every hit: `high` and `critical` stop the install, anything lesser warns
+- Remembers OSV records between installs, keyed by their own `modified` stamp, so a repeat install asks for none of them
 - Configurable package exclusions
 
 ## Usage
@@ -119,6 +120,42 @@ Prototype pollution in example-package [unknown, no published severity]
 `excludes` remains the way to accept a finding you have reviewed; `block` decides how much of the
 scale stops the installation.
 
+## Record cache
+
+`GET /v1/vulns/{id}` is the expensive part of a scan: around 200 ms per advisory, and every install
+paid for it again. OSV's batch answer already carries `modified` for each record, which is OSV's own
+statement of whether the record can have changed, so a record already stored under that stamp cannot
+return anything newer and the request is skipped. There is no TTL and no guessing: the stamp is the
+freshness rule.
+
+| Setting               | Value                                                         |
+| --------------------- | ------------------------------------------------------------- |
+| Location              | `${XDG_CACHE_HOME:-~/.cache}/bun-security-scanner/records-v1` |
+| Override the location | `BSS_CACHE_DIR`                                               |
+| Switch off            | `BSS_CACHE=off` (also `0`, `false`, `no`)                     |
+| Entries kept          | 10 000, then the least recently written go                    |
+| What is on disk       | the record exactly as OSV returned it, and its stamp          |
+
+A cache is an optimization, not a security control, so it is the one part of the scanner that never
+blocks an installation: an unwritable, unreadable or corrupt cache becomes a miss and the record is
+fetched. What it also never does is serve something it cannot vouch for:
+
+- no `modified` in the batch answer means freshness is unknown, so the record is fetched and not stored;
+- a different `modified` means the record changed, so the entry is not used;
+- a record the API no longer serves is dropped from the cache rather than outliving it on disk;
+- an entry that does not parse, or does not name itself, is a miss.
+
+Nothing that is not OSV record data is written: no paths, no package lists, no tokens. Ids come from
+the network, so each filename is sanitised and salted with a fingerprint of the id — an id like
+`../../.ssh/authorized_keys` stays inside the cache directory and cannot collide with another id.
+
+`BSS_DEBUG=1` prints one line about the scan, which is how a scan that was suspiciously fast, or
+suspiciously slow, gets explained:
+
+```
+[bun-security-scanner] 612 records, 588 served from the cache
+```
+
 ## Failure handling
 
 Scanning fails closed. When OSV is unreachable, answers with an error, or answers with a payload
@@ -151,7 +188,8 @@ defaults; `createScanner()` accepts overrides under `osv`.
 
 `GET /v1/vulns/{id}` is the expensive call: a record request costs around 200 ms and
 `api.osv.dev` answers roughly 60–70 of them per second before each one slows down, which is why
-the pool is sized at 24 rather than as high as possible.
+the pool is sized at 24 rather than as high as possible, and why the [record cache](#record-cache)
+exists — a repeat install of the same tree asks for none of them.
 
 A `next_page_token` that repeats itself, or a query that keeps returning one, aborts the scan
 instead of looping forever.

@@ -1,4 +1,5 @@
 import type { OsvSeverity, OsvSeverityType, OsvVulnerability } from "../../src/client/types.gen";
+import type { OsvHit } from "../../src/osv";
 
 export interface OsvCall {
   url: string;
@@ -182,6 +183,22 @@ export async function loadFixture<T>(name: string): Promise<T> {
   return (await Bun.file(new URL(`../fixtures/${name}`, import.meta.url)).json()) as T;
 }
 
+let stamps = 0;
+
+/**
+ * A stamp for a fixture record, unique unless the test asks for one.
+ *
+ * The cache stores a record under `id` + `modified`, so fixtures that shared a stamp would answer for
+ * each other: a record cached by one test would be served to a later test asking about the same id,
+ * and the test would fail for a reason it does not mention. Unique by default makes a cache hit
+ * something a test arranges on purpose, with `modified`.
+ */
+function stampFor(modified?: string): string {
+  stamps += 1;
+
+  return modified ?? new Date(Date.UTC(2024, 10, 15, 22, 25, 53) + stamps * 1000).toISOString();
+}
+
 /**
  * Minimal vulnerability record for cases where the payload itself is not the subject of the test.
  * Real records live in `test/fixtures`.
@@ -193,6 +210,8 @@ export function vulnerabilityFixture(input: {
   /** Overrides `affected[0].package.name`, which may differ from the queried package. */
   affectedPackage?: string;
   withdrawn?: string;
+  /** The freshness stamp the batch answer is expected to carry for this record. */
+  modified?: string;
   /** Record-level `severity[]`. */
   severity?: OsvSeverity[];
   /** `severity[]` of the entry naming the queried package. */
@@ -202,7 +221,7 @@ export function vulnerabilityFixture(input: {
 }): OsvVulnerability {
   return {
     id: input.id,
-    modified: "2024-11-15T22:25:53Z",
+    modified: stampFor(input.modified),
     summary: input.summary ?? `Security issue in ${input.package}`,
     ...(input.withdrawn ? { withdrawn: input.withdrawn } : {}),
     ...(input.severity ? { severity: input.severity } : {}),
@@ -222,6 +241,19 @@ export function vulnerabilityFixture(input: {
 /** A CVSS `severity[]` entry, which is what every severity source other than a label carries. */
 export function severityEntry(type: OsvSeverityType = "CVSS_V3", score = ""): OsvSeverity {
   return { type, score };
+}
+
+/**
+ * One vulnerability as the batch answer names it. `modified` is OSV's freshness stamp, and the only
+ * thing a cached record can be compared against; left out, the record is always fetched.
+ */
+export function hit(id: string, modified?: string): OsvHit {
+  return modified === undefined ? { id } : { id, modified };
+}
+
+/** Hits for `getVulnerabilities`, written as ids when no stamp is part of the test. */
+export function hits(...ids: string[]): OsvHit[] {
+  return ids.map((id) => hit(id));
 }
 
 /**
