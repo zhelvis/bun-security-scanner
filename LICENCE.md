@@ -18,4 +18,17 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.N OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+SOFTWARE.
+
+---
+
+Third-party data
+
+`src/cvss-v4-tables.ts` reproduces data tables derived from FIRST's reference CVSS v4.0
+calculator, https://github.com/FIRSTdotorg/cvss-v4-calculator
+
+Copyright FIRST, Red Hat, and contributors
+SPDX-License-Identifier: BSD-2-Clause
+
+That license covers the derived tables only; it imposes no restriction on the rest of this
+package.

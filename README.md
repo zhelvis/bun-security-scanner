@@ -121,3 +121,19 @@ Format sources with:
 ```sh
 bun run fmt
 ```
+
+### CVSS v4.0 data tables
+
+`src/cvss-v4-tables.ts` holds the MacroVector scores and the equivalence-group boundaries the v4
+scorer reads. They are derived data, not hand-written numbers, and the extraction is committed so
+the file can be reproduced rather than trusted:
+
+```sh
+bun run generate:cvss
+```
+
+The tables come from FIRST's reference calculator under BSD-2-Clause, and `LICENCE.md` carries the
+attribution. The expected scores in `test/fixtures/cvss-golden.json` come from an independent
+implementation of the specification rather than from this scorer, so the two agreeing says
+something: in particular, a score that lands exactly on a tenth is rounded up, where FIRST's own
+calculator rounds it down.
