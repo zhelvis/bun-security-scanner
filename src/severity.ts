@@ -34,12 +34,28 @@ export interface SeverityTarget {
   readonly version: string;
 }
 
+/** A severity a threshold can be set to; `unknown` is not a level of severity, so it is excluded. */
+export type BlockLevel = Exclude<Severity, "unknown">;
+
+/** What to do when no source published a severity. */
+export type UnknownAction = "warn" | "fatal";
+
 /**
- * Blocking threshold until #5 makes it configurable. Everything at or above it blocks; `unknown`
- * never does, because a record with no severity is not evidence of danger and must not train users
- * to ignore the scanner — but it does warn, and Bun turns a warning into a hard failure in CI.
+ * The user's policy, which is the config file's `block` and `onUnknown` and nothing else, so the
+ * config and the mapping cannot drift apart.
+ *
+ * `block` is the lowest severity that still stops the installation. `onUnknown` is asked only when
+ * nothing published a severity: `unknown` is off the scale, so comparing it against `block` would
+ * answer a question the user never asked. It warns by default, because a record OSV has not finished
+ * triaging is not evidence of danger; Bun turns the warning into a hard failure in CI all the same.
  */
-export const DEFAULT_THRESHOLD: Severity = "high";
+export interface SeverityPolicy {
+  readonly block: BlockLevel;
+  readonly onUnknown: UnknownAction;
+}
+
+/** What the scanner does until the config file says otherwise. */
+export const DEFAULT_POLICY: SeverityPolicy = { block: "high", onUnknown: "warn" };
 
 /** Order of trust between the CVSS versions; the newest formula a record offers wins. */
 const VECTOR_PREFERENCE: readonly OsvSeverityType[] = ["CVSS_V4", "CVSS_V3", "CVSS_V2"];
@@ -90,7 +106,7 @@ const LABELS: Record<string, Severity> = {
 export function assessSeverity(
   record: OsvVulnerability,
   target: SeverityTarget,
-  threshold: Severity = DEFAULT_THRESHOLD,
+  policy: SeverityPolicy = DEFAULT_POLICY,
 ): SeverityAssessment {
   const resolved = malicious(record) ??
     fromLabel(record) ??
@@ -100,25 +116,26 @@ export function assessSeverity(
       source: "no published severity" as const,
     };
 
-  return { ...resolved, level: advisoryLevel(resolved.severity, threshold) };
+  return { ...resolved, level: advisoryLevel(resolved.severity, policy) };
 }
 
 /**
- * Maps a severity onto the level Bun prints, given the threshold.
+ * Maps a severity onto the level Bun prints, given the policy.
  *
- * `unknown` is not on the scale: it means there is nothing to scale, so it warns whatever the
- * threshold says. A threshold that blocked on `unknown` would block on every record OSV has not
- * finished triaging.
+ * `unknown` is off the scale rather than at its bottom: there is nothing to compare against `block`,
+ * so the separate answer the user gave for it decides. Defaulting that answer to `fatal` would block
+ * on every record OSV has not finished triaging, which is a different failure from the one a
+ * fail-closed scanner is meant to stop.
  */
 export function advisoryLevel(
   severity: Severity,
-  threshold: Severity = DEFAULT_THRESHOLD,
+  policy: SeverityPolicy = DEFAULT_POLICY,
 ): "fatal" | "warn" {
   if (severity === "unknown") {
-    return "warn";
+    return policy.onUnknown;
   }
 
-  return RANK[severity] >= RANK[threshold] ? "fatal" : "warn";
+  return RANK[severity] >= RANK[policy.block] ? "fatal" : "warn";
 }
 
 /**

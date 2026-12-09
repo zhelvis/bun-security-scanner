@@ -28,7 +28,7 @@ scanner = "@zhelvis/bun-security-scanner"
 
 ## Configuration
 
-Create `bun-security-scanner.json` in your project root to exclude packages from scanning:
+Create `bun-security-scanner.json` in your project root:
 
 ```json
 {
@@ -37,8 +37,28 @@ Create `bun-security-scanner.json` in your project root to exclude packages from
       "name": "package-name",
       "version": "1.0.0"
     }
-  ]
+  ],
+  "block": "high",
+  "onUnknown": "warn"
 }
+```
+
+| Field       | Values                              | Default | Meaning                                        |
+| ----------- | ----------------------------------- | ------- | ---------------------------------------------- |
+| `excludes`  | list of `{ "name", "version" }`     | `[]`    | package versions left out of the scan entirely |
+| `block`     | `low`, `medium`, `high`, `critical` | `high`  | lowest severity that stops the installation    |
+| `onUnknown` | `warn`, `fatal`                     | `warn`  | what to do when no source published a severity |
+
+Both severity fields are optional and default as above; `excludes` keeps its shape. A version is
+excluded only when name **and** version match, so an exemption cannot outlive the release it was
+written for.
+
+An invalid value blocks the installation instead of being ignored: `block: "urgent"` throws
+`ConfigError` naming the file and the key, because a scanner that quietly fell back to its defaults
+would install what the user had just asked it to stop.
+
+```
+./bun-security-scanner.json is not usable: "block" must be low, medium, high or critical
 ```
 
 By default, config is loaded from `./bun-security-scanner.json`. You can specify a custom path via the `BSS_CONFIG_PATH` environment variable:
@@ -47,7 +67,7 @@ By default, config is loaded from `./bun-security-scanner.json`. You can specify
 BSS_CONFIG_PATH=./path/to/config.json bun install
 ```
 
-If no config file exists, the scanner runs without exclusions.
+If no config file exists, the scanner runs with the defaults above and no exclusions.
 
 ## Severity
 
@@ -72,17 +92,19 @@ even when the older vector scores higher — the newest formula is the better es
 score would make the result depend on which database happened to fill a field in. A vector that
 cannot be parsed is no answer, and the next version or source is asked.
 
-The severity then maps onto the level Bun prints at the default threshold of `high`:
+The severity then maps onto the level Bun prints. At the default `block` of `high`:
 
-| Severity           | Level   |
-| ------------------ | ------- |
-| `critical`, `high` | `fatal` |
-| `medium`, `low`    | `warn`  |
-| `unknown`          | `warn`  |
+| Severity           | Level                                        |
+| ------------------ | -------------------------------------------- |
+| `critical`, `high` | `fatal`                                      |
+| `medium`, `low`    | `warn`                                       |
+| `unknown`          | `warn`, or `fatal` with `onUnknown: "fatal"` |
 
-`unknown` warns rather than blocks: a record OSV has not finished triaging is not evidence of
-danger, and blocking on it would stop installs over data nobody has read yet. Bun turns warnings
-into hard failures in CI, so nothing is quietly ignored either.
+`unknown` is off the scale rather than at its bottom, so `block` has nothing to compare it against
+and `onUnknown` answers for it. It warns by default: a record OSV has not finished triaging is not
+evidence of danger, and blocking on it would stop installs over data nobody has read yet — a
+different failure from the one failure handling closes. Bun turns warnings into hard failures in CI,
+so nothing is quietly ignored either.
 
 Every advisory names its verdict and where it came from, so a warning can be judged without opening
 the record:
@@ -94,8 +116,8 @@ Malicious code in example-package [critical, MAL-* record]
 Prototype pollution in example-package [unknown, no published severity]
 ```
 
-`excludes` is still the way to accept a finding you have reviewed; the threshold itself becomes
-configurable in #5.
+`excludes` remains the way to accept a finding you have reviewed; `block` decides how much of the
+scale stops the installation.
 
 ## Failure handling
 
@@ -111,7 +133,9 @@ Three answers are tolerated, because they carry information rather than an outag
 - packages listed in `excludes`, and repeated `name@version` entries, are never queried at all.
 
 Every OSV error is reported as an `OsvError`, whose `context` names the failing call
-(`POST /v1/querybatch` or `GET /v1/vulns/{id}`).
+(`POST /v1/querybatch` or `GET /v1/vulns/{id}`). A config the scanner cannot use is reported as a
+`ConfigError`, whose message names the file and the key that is wrong, with the file's own parse
+error kept as `cause`.
 
 Transient failures are retried before the installation is blocked. The limits below are the
 defaults; `createScanner()` accepts overrides under `osv`.
