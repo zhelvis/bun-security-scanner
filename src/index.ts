@@ -1,9 +1,7 @@
 import path from "node:path";
 import * as v from "valibot";
-import { createClient } from "./client/client";
-import { osvGetVulnById, osvQueryAffectedBatch } from "./client/sdk.gen";
-
-const OSV_BASE_URL = "https://api.osv.dev";
+import type { V1Query } from "./client/types.gen";
+import { createOsvClient, OsvError, type OsvClientOptions } from "./osv";
 
 const packageSchema = v.object({
   name: v.string(),
@@ -28,12 +26,59 @@ async function getConfig(
   return v.parse(configSchema, json);
 }
 
+interface Target {
+  name: string;
+  version: string;
+}
+
+/**
+ * Packages to ask OSV about: excluded ones are dropped and identical `name@version` entries are
+ * collapsed, so a dependency shared by the whole tree is queried and reported once.
+ */
+function collectTargets(packages: Bun.Security.Package[], excludes: Target[]): Target[] {
+  const targets: Target[] = [];
+  const seen = new Set<string>();
+  const excluded = new Set(excludes.map((exclusion) => key(exclusion.name, exclusion.version)));
+
+  for (const pkg of packages) {
+    const target = key(pkg.name, pkg.version);
+
+    if (excluded.has(target) || seen.has(target)) {
+      continue;
+    }
+
+    seen.add(target);
+    targets.push({ name: pkg.name, version: pkg.version });
+  }
+
+  return targets;
+}
+
+function key(name: string, version: string): string {
+  return `${name}\u0000${version}`;
+}
+
+interface Hit {
+  name: string;
+  version: string;
+  ids: string[];
+}
+
+/** Chains the ids of every hit without copying them into an array of their own. */
+function* everyId(hits: Hit[]): Generator<string> {
+  for (const hit of hits) {
+    yield* hit.ids;
+  }
+}
+
 export interface ScannerOptions {
   /**
-   * `fetch` implementation used for every OSV API request. Tests inject a mock
-   * here instead of reaching for the network.
+   * `fetch` implementation used for every OSV API request. Tests inject a mock here instead of
+   * reaching for the network.
    */
   fetch?: typeof fetch;
+  /** OSV client settings; mainly used by tests to turn off retries and timeouts. */
+  osv?: OsvClientOptions;
 }
 
 /**
@@ -42,76 +87,68 @@ export interface ScannerOptions {
  * mocked OSV API.
  */
 export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanner {
-  const client = createClient({ baseUrl: OSV_BASE_URL, fetch: options.fetch ?? globalThis.fetch });
+  const osv = createOsvClient({ ...options.osv, fetch: options.fetch ?? options.osv?.fetch });
 
   return {
     version: "1",
     async scan({ packages }) {
       const config = await getConfig(process.env.BSS_CONFIG_PATH);
+      const targets = collectTargets(packages, config.excludes);
 
-      const feed = await osvQueryAffectedBatch({
-        client,
-        body: {
-          queries: packages
-            .filter(
-              (pkg) =>
-                !config.excludes.some(
-                  (exclusion) => exclusion.name === pkg.name && exclusion.version === pkg.version,
-                ),
-            )
-            .map((pkg) => ({
-              version: pkg.version,
-              package: {
-                name: pkg.name,
-                ecosystem: "npm" as const,
-              },
-            })),
+      const queries: V1Query[] = targets.map((target) => ({
+        version: target.version,
+        package: {
+          name: target.name,
+          ecosystem: "npm",
         },
-      });
+      }));
 
-      if (!feed.data?.results) {
+      const idsByTarget = await osv.queryBatch(queries);
+      const hits: Hit[] = [];
+
+      for (const [index, target] of targets.entries()) {
+        const ids = idsByTarget[index];
+
+        if (!ids) {
+          // `queryBatch` promises one id list per query, in query order.
+          throw new OsvError("queryBatch", `no result for ${target.name}@${target.version}`);
+        }
+
+        if (ids.length > 0) {
+          hits.push({ ...target, ids });
+        }
+      }
+
+      if (hits.length === 0) {
         return [];
       }
 
-      const vulnIds: string[] = [];
+      const records = await osv.getVulnerabilities(everyId(hits));
+      const advisories: Bun.Security.Advisory[] = [];
 
-      for (const result of feed.data.results) {
-        if (!result?.vulns) {
-          continue;
-        }
+      for (const hit of hits) {
+        for (const id of hit.ids) {
+          const record = records.get(id);
 
-        for (const vuln of result.vulns) {
-          if (vuln.id) {
-            vulnIds.push(vuln.id);
+          // A missing record is an id that went stale between the two calls, and a withdrawn one
+          // was retracted by its source; neither should block the installation.
+          if (!record || record.withdrawn) {
+            continue;
           }
+
+          advisories.push({
+            // Every OSV hit is fatal until severity assessment lands in #2.
+            level: "fatal",
+            // The vulnerability was reported for the package we asked about, so attribute the
+            // advisory to it rather than to affected[0], which may blame a different package.
+            package: hit.name,
+            url: `https://osv.dev/vulnerability/${id}`,
+            description: record.summary ?? null,
+          });
         }
       }
 
-      const vulns = await Promise.all(
-        vulnIds.map((vulnId) =>
-          osvGetVulnById({
-            client,
-            path: { id: vulnId },
-          }),
-        ),
-      );
-
-      const results: Bun.Security.Advisory[] = [];
-
-      for (const vuln of vulns) {
-        if (!vuln.data) {
-          continue;
-        }
-
-        results.push({
-          level: "fatal",
-          package: vuln.data.affected?.at(0)?.package?.name ?? "unknown",
-          url: `https://osv.dev/vulnerability/${vuln.data.id}`,
-          description: vuln.data.summary ?? null,
-        });
-      }
-
-      return results;
+      return advisories;
     },
   };
 }
