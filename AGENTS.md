@@ -29,6 +29,8 @@ bun run build        # rolldown -> dist/
 ## Architecture
 
 - `src/index.ts` — exports `scanner` and orchestrates the scan.
+- `src/cvss.ts` — scores a CVSS v3/v4 vector; `src/cvss-v4-tables.ts` is the data it reads,
+  generated from FIRST's reference calculator with `bun run generate:cvss` and never edited by hand.
 - `openapi-ts.config.ts` — generates the client from the OSV OpenAPI spec
   (`https://osv.dev/docs/osv_service_v1.swagger.json`).
 - `rolldown.config.ts` — ESM build; `valibot` and `node:path` are external.

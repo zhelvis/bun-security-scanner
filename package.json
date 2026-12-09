@@ -8,6 +8,7 @@
   "module": "dist/index.js",
   "scripts": {
     "generate": "openapi-ts",
+    "generate:cvss": "bun scripts/gen-cvss-tables.ts",
     "build": "rolldown -c rolldown.config.ts",
     "lint": "oxlint",
     "test": "bun test",
