@@ -7,5 +7,5 @@ export default defineConfig({
     dir: "dist",
     minify: true,
   },
-  external: ["valibot", "node:path"],
+  external: ["valibot", "node:path", "node:fs/promises"],
 });

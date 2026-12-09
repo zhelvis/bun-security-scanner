@@ -8,7 +8,14 @@ import {
   OsvError,
   type OsvClientOptions,
 } from "../src/osv";
-import { createOsvMock, vulnerabilityFixture, type OsvCall, type OsvMock } from "./helpers/osv";
+import {
+  createOsvMock,
+  hit,
+  hits,
+  vulnerabilityFixture,
+  type OsvCall,
+  type OsvMock,
+} from "./helpers/osv";
 import { rejection } from "./helpers/rejection";
 
 const BATCH = "POST /v1/querybatch";
@@ -56,9 +63,9 @@ describe("queryBatch", () => {
     const results = await client(mock).queryBatch([query("a"), query("b"), query("c")]);
 
     expect(results).toEqual([
-      ["GHSA-aaaa-aaaa-aaaa"],
+      [hit("GHSA-aaaa-aaaa-aaaa")],
       [],
-      ["GHSA-bbbb-bbbb-bbbb", "GHSA-cccc-cccc-cccc"],
+      [hit("GHSA-bbbb-bbbb-bbbb"), hit("GHSA-cccc-cccc-cccc")],
     ]);
   });
 
@@ -81,8 +88,8 @@ describe("queryBatch", () => {
     expect(batches).toHaveLength(2);
     expect(sentQueries(batches[1])).toEqual([{ ...query("a"), page_token: "page-2" }]);
     expect(results).toEqual([
-      ["GHSA-aaaa-aaaa-aaaa", "GHSA-cccc-cccc-cccc"],
-      ["GHSA-bbbb-bbbb-bbbb"],
+      [hit("GHSA-aaaa-aaaa-aaaa"), hit("GHSA-cccc-cccc-cccc")],
+      [hit("GHSA-bbbb-bbbb-bbbb")],
     ]);
   });
 
@@ -131,7 +138,7 @@ describe("queryBatch", () => {
     expect(sentQueries(batches[1])).toEqual([query(`package-${MAX_QUERIES_PER_REQUEST}`)]);
     expect(results).toHaveLength(MAX_QUERIES_PER_REQUEST + 1);
     expect(results[0]).toEqual([]);
-    expect(results[MAX_QUERIES_PER_REQUEST]).toEqual(["GHSA-last-last-last"]);
+    expect(results[MAX_QUERIES_PER_REQUEST]).toEqual([hit("GHSA-last-last-last")]);
   });
 
   test("rejects a response without results instead of reporting a clean project", async () => {
@@ -177,7 +184,7 @@ describe("queryBatch", () => {
     const results = await retryingClient(mock).queryBatch([query("a")]);
 
     expect(mock.batchCalls()).toHaveLength(3);
-    expect(results).toEqual([["GHSA-aaaa-aaaa-aaaa"]]);
+    expect(results).toEqual([[hit("GHSA-aaaa-aaaa-aaaa")]]);
   });
 
   test("fails closed once the retries are exhausted", async () => {
@@ -209,11 +216,9 @@ describe("getVulnerabilities", () => {
       },
     });
 
-    const records = await client(mock).getVulnerabilities([
-      "GHSA-aaaa-aaaa-aaaa",
-      "GHSA-aaaa-aaaa-aaaa",
-      "GHSA-aaaa-aaaa-aaaa",
-    ]);
+    const records = await client(mock).getVulnerabilities(
+      hits("GHSA-aaaa-aaaa-aaaa", "GHSA-aaaa-aaaa-aaaa", "GHSA-aaaa-aaaa-aaaa"),
+    );
 
     expect(mock.vulnCalls()).toHaveLength(1);
     expect([...records.keys()]).toEqual(["GHSA-aaaa-aaaa-aaaa"]);
@@ -227,7 +232,7 @@ describe("getVulnerabilities", () => {
       ),
     });
 
-    const records = await client(mock).getVulnerabilities(ids);
+    const records = await client(mock).getVulnerabilities(hits(...ids));
 
     expect(mock.vulnCalls()).toHaveLength(ids.length);
     expect(records.size).toBe(ids.length);
@@ -240,10 +245,9 @@ describe("getVulnerabilities", () => {
       },
     });
 
-    const records = await client(mock).getVulnerabilities([
-      "GHSA-aaaa-aaaa-aaaa",
-      "GHSA-404-404-404",
-    ]);
+    const records = await client(mock).getVulnerabilities(
+      hits("GHSA-aaaa-aaaa-aaaa", "GHSA-404-404-404"),
+    );
 
     expect([...records.keys()]).toEqual(["GHSA-aaaa-aaaa-aaaa"]);
     expect(mock.vulnCalls()).toHaveLength(2);
@@ -255,7 +259,7 @@ describe("getVulnerabilities", () => {
       vulnerabilityStatus: 500,
     });
 
-    const failure = await rejection(client(mock).getVulnerabilities(["A"]));
+    const failure = await rejection(client(mock).getVulnerabilities(hits("A")));
 
     expect(osvError(failure, "GET /v1/vulns/A")).toMatch(/HTTP 500/);
   });
@@ -263,7 +267,7 @@ describe("getVulnerabilities", () => {
   test("rejects a record that is not a vulnerability object", async () => {
     const mock = createOsvMock({ vulnerabilities: { A: "not an object" } });
 
-    const failure = await rejection(client(mock).getVulnerabilities(["A"]));
+    const failure = await rejection(client(mock).getVulnerabilities(hits("A")));
 
     expect(osvError(failure, "GET /v1/vulns/A")).toMatch(/HTTP 200/);
   });
@@ -272,7 +276,7 @@ describe("getVulnerabilities", () => {
     const ids = Array.from({ length: DETAIL_CONCURRENCY * 3 }, (_, index) => `GHSA-${index}`);
     const mock = createOsvMock({ vulnerabilityStatus: 503 });
 
-    await rejection(client(mock).getVulnerabilities(ids));
+    await rejection(client(mock).getVulnerabilities(hits(...ids)));
 
     // The whole queue would be 30 requests; the workers must give up after the first round.
     expect(mock.vulnCalls().length).toBeLessThan(ids.length);
@@ -285,7 +289,7 @@ describe("getVulnerabilities", () => {
       failureStatus: 429,
     });
 
-    const records = await retryingClient(mock).getVulnerabilities(["A"]);
+    const records = await retryingClient(mock).getVulnerabilities(hits("A"));
 
     expect(mock.vulnCalls()).toHaveLength(3);
     expect([...records.keys()]).toEqual(["A"]);

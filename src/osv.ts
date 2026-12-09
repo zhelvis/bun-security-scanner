@@ -1,6 +1,14 @@
 import { createClient } from "./client/client";
 import { osvGetVulnById, osvQueryAffectedBatch } from "./client/sdk.gen";
 import type { OsvVulnerability, V1Query } from "./client/types.gen";
+import {
+  cacheDirFor,
+  cacheEnabled,
+  createFileCache,
+  createNullCache,
+  type CacheStats,
+  type RecordCache,
+} from "./cache";
 
 const OSV_BASE_URL = "https://api.osv.dev";
 
@@ -60,6 +68,12 @@ export interface OsvClientOptions {
   retryDelayMs?: number;
   /** Parallel `GET /v1/vulns/{id}` requests. */
   detailConcurrency?: number;
+  /**
+   * Where fetched records are kept between installs. `false` turns the cache off; a
+   * {@link RecordCache} — normally {@link createFileCache} — points it somewhere else, which is also
+   * how tests keep it out of the user's cache directory.
+   */
+  cache?: RecordCache | false;
 }
 
 /**
@@ -78,17 +92,47 @@ export class OsvError extends Error {
   }
 }
 
+/**
+ * One vulnerability as the batch answer named it.
+ *
+ * `modified` is OSV's own freshness stamp for the record. It is what makes the cache usable: a
+ * record stored under that stamp cannot have changed, so the detail request can be skipped. When the
+ * batch answer omits it, freshness is unknown and the record is always fetched.
+ */
+export interface OsvHit {
+  readonly id: string;
+  readonly modified?: string;
+}
+
+/** Merges a second sighting of the same id into its stamp; disagreement means "must fetch". */
+function mergeStamp(
+  stamps: Map<string, string | undefined>,
+  id: string,
+  modified: string | undefined,
+): void {
+  if (!stamps.has(id)) {
+    stamps.set(id, modified);
+  } else if (stamps.get(id) !== modified) {
+    // Two pages of the same query disagree about the record, or one of them says nothing. Either
+    // way there is no stamp to trust, so the network decides.
+    stamps.set(id, undefined);
+  }
+}
+
 export interface OsvClient {
   /**
-   * Vulnerability ids of every query, aligned with the order of `queries` and free of duplicates.
+   * Vulnerabilities of every query, aligned with the order of `queries` and free of duplicates.
    * Pages returned through `next_page_token` are merged into their own query.
    */
-  queryBatch(queries: V1Query[]): Promise<string[][]>;
+  queryBatch(queries: V1Query[]): Promise<OsvHit[][]>;
   /**
-   * Records by id. Ids OSV no longer serves (HTTP 404) are omitted, because the record went stale
-   * between the batch call and the lookup; any other failure rejects.
+   * Records by hit, fetched through {@link RecordCache} when one is configured. Ids OSV no longer
+   * serves (HTTP 404) are omitted and dropped from the cache, because the record went stale between
+   * the batch call and the lookup; any other failure rejects.
    */
-  getVulnerabilities(ids: Iterable<string>): Promise<Map<string, OsvVulnerability>>;
+  getVulnerabilities(hits: Iterable<OsvHit>): Promise<Map<string, OsvVulnerability>>;
+  /** Cache counters of the last scan, for `BSS_DEBUG` and for tests. */
+  cacheStats(): CacheStats;
 }
 
 interface PendingQuery {
@@ -205,7 +249,16 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
     maxRetries = DEFAULT_MAX_RETRIES,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
     detailConcurrency = DETAIL_CONCURRENCY,
+    cache,
   } = options;
+
+  const records =
+    cache === false
+      ? createNullCache()
+      : (cache ??
+        (cacheEnabled()
+          ? createFileCache({ dir: cacheDirFor(baseUrl, OSV_BASE_URL) })
+          : createNullCache()));
 
   const client = createClient({ baseUrl, fetch: fetchImpl });
 
@@ -242,7 +295,10 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
    * Chunks are independent, so they run concurrently and only the queries that received a token
    * are re-sent, each with its own `page_token`.
    */
-  async function collectChunk(chunk: PendingQuery[], collected: Set<string>[]): Promise<void> {
+  async function collectChunk(
+    chunk: PendingQuery[],
+    collected: Map<string, string | undefined>[],
+  ): Promise<void> {
     let pending = chunk;
     let pages = 0;
 
@@ -302,7 +358,11 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
 
         for (const vuln of page.vulns ?? []) {
           if (vuln.id) {
-            bucket.add(vuln.id);
+            mergeStamp(
+              bucket,
+              vuln.id,
+              typeof vuln.modified === "string" ? vuln.modified : undefined,
+            );
           }
         }
 
@@ -330,8 +390,8 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
     }
   }
 
-  async function queryBatch(queries: V1Query[]): Promise<string[][]> {
-    const collected: Set<string>[] = queries.map(() => new Set<string>());
+  async function queryBatch(queries: V1Query[]): Promise<OsvHit[][]> {
+    const collected: Map<string, string | undefined>[] = queries.map(() => new Map());
     const chunks: PendingQuery[][] = [];
 
     for (let offset = 0; offset < queries.length; offset += MAX_QUERIES_PER_REQUEST) {
@@ -346,14 +406,33 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
 
     await pool(chunks, CHUNK_CONCURRENCY, (chunk) => collectChunk(chunk, collected));
 
-    return collected.map((ids) => [...ids]);
+    return collected.map((byId) =>
+      [...byId].map(([id, modified]) => (modified === undefined ? { id } : { id, modified })),
+    );
   }
 
-  async function getVulnerabilities(ids: Iterable<string>): Promise<Map<string, OsvVulnerability>> {
-    const unique = [...new Set(ids)];
+  async function getVulnerabilities(
+    hits: Iterable<OsvHit>,
+  ): Promise<Map<string, OsvVulnerability>> {
+    const stamps = new Map<string, string | undefined>();
+
+    for (const hit of hits) {
+      if (hit.id) {
+        mergeStamp(stamps, hit.id, hit.modified);
+      }
+    }
+
     const found = new Map<string, OsvVulnerability>();
 
-    await pool(unique, detailConcurrency, async (id) => {
+    await pool([...stamps], detailConcurrency, async ([id, modified]) => {
+      const cached = await records.get(id, modified);
+
+      if (cached) {
+        found.set(id, cached);
+
+        return;
+      }
+
       const result = await attempt(
         `${VULN_CONTEXT}/${id}`,
         (signal) => osvGetVulnById({ client, path: { id }, signal }),
@@ -362,6 +441,10 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
       );
 
       if (result.response?.status === 404) {
+        // The batch listed it a moment ago and the record is gone: whatever is on disk under that id
+        // describes a vulnerability that no longer exists, so it goes rather than outliving the API.
+        await records.delete(id);
+
         return;
       }
 
@@ -370,10 +453,11 @@ export function createOsvClient(options: OsvClientOptions = {}): OsvClient {
       }
 
       found.set(id, result.data);
+      await records.set(id, result.data);
     });
 
     return found;
   }
 
-  return { queryBatch, getVulnerabilities };
+  return { queryBatch, getVulnerabilities, cacheStats: () => records.stats() };
 }

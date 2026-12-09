@@ -1,6 +1,6 @@
 import type { V1Query } from "./client/types.gen";
 import { getConfig, type Exclusion } from "./config";
-import { createOsvClient, OsvError, type OsvClientOptions } from "./osv";
+import { createOsvClient, OsvError, type OsvClientOptions, type OsvHit } from "./osv";
 import { advisoryDescription, assessSeverity } from "./severity";
 
 /**
@@ -15,6 +15,18 @@ export {
   type CvssVersion,
 } from "./cvss";
 export { type Config, ConfigError, DEFAULT_CONFIG_PATH, type Exclusion, getConfig } from "./config";
+export {
+  type CacheStats,
+  CACHE_DIR_ENV,
+  cacheDirFor,
+  cacheEnabled,
+  CACHE_ENV,
+  createFileCache,
+  createNullCache,
+  defaultCacheDir,
+  type FileCacheOptions,
+  type RecordCache,
+} from "./cache";
 export {
   advisoryDescription,
   advisoryLevel,
@@ -64,16 +76,26 @@ function key(name: string, version: string): string {
   return `${name}\u0000${version}`;
 }
 
+/**
+ * Prints one line about what the scan did when `BSS_DEBUG` is set, which is how a slow or suspiciously
+ * fast scan gets explained without a profiler. Off by default: `bun install` output is the user's.
+ */
+function debug(line: string): void {
+  if (process.env.BSS_DEBUG) {
+    console.error(`[bun-security-scanner] ${line}`);
+  }
+}
+
 interface Hit {
   name: string;
   version: string;
-  ids: string[];
+  vulns: OsvHit[];
 }
 
-/** Chains the ids of every hit without copying them into an array of their own. */
-function* everyId(hits: Hit[]): Generator<string> {
+/** Chains the vulnerabilities of every hit without copying them into an array of their own. */
+function* everyVuln(hits: Hit[]): Generator<OsvHit> {
   for (const hit of hits) {
-    yield* hit.ids;
+    yield* hit.vulns;
   }
 }
 
@@ -109,19 +131,19 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
         },
       }));
 
-      const idsByTarget = await osv.queryBatch(queries);
+      const foundByTarget = await osv.queryBatch(queries);
       const hits: Hit[] = [];
 
       for (const [index, target] of targets.entries()) {
-        const ids = idsByTarget[index];
+        const vulns = foundByTarget[index];
 
-        if (!ids) {
-          // `queryBatch` promises one id list per query, in query order.
+        if (!vulns) {
+          // `queryBatch` promises one result per query, in query order.
           throw new OsvError("queryBatch", `no result for ${target.name}@${target.version}`);
         }
 
-        if (ids.length > 0) {
-          hits.push({ ...target, ids });
+        if (vulns.length > 0) {
+          hits.push({ ...target, vulns });
         }
       }
 
@@ -129,12 +151,16 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
         return [];
       }
 
-      const records = await osv.getVulnerabilities(everyId(hits));
+      const records = await osv.getVulnerabilities(everyVuln(hits));
+      const stats = osv.cacheStats();
+
+      debug(`${records.size} records, ${stats.hits} served from the cache`);
+
       const advisories: Bun.Security.Advisory[] = [];
       const reported = new Set<string>();
 
       for (const hit of hits) {
-        for (const id of hit.ids) {
+        for (const { id } of hit.vulns) {
           // OSV may answer the same query with an id twice, and the same package can be reached
           // through two targets whose versions differ only in spelling. One line per finding.
           if (!reported.add(`${key(hit.name, hit.version)}\u0000${id}`)) {
