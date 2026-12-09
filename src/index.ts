@@ -3,6 +3,18 @@ import * as v from "valibot";
 import type { V1Query } from "./client/types.gen";
 import { createOsvClient, OsvError, type OsvClientOptions } from "./osv";
 
+/**
+ * The CVSS helpers are part of the public surface: the severity policy that turns an advisory into
+ * a blocking level scores the same vectors a consumer would, and both should agree.
+ */
+export {
+  cvssRatingFor,
+  parseCvss,
+  type CvssRating,
+  type CvssScore,
+  type CvssVersion,
+} from "./cvss";
+
 const packageSchema = v.object({
   name: v.string(),
   version: v.string(),
