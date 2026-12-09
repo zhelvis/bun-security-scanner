@@ -1,4 +1,4 @@
-import type { OsvVulnerability } from "../../src/client/types.gen";
+import type { OsvSeverity, OsvSeverityType, OsvVulnerability } from "../../src/client/types.gen";
 
 export interface OsvCall {
   url: string;
@@ -193,21 +193,35 @@ export function vulnerabilityFixture(input: {
   /** Overrides `affected[0].package.name`, which may differ from the queried package. */
   affectedPackage?: string;
   withdrawn?: string;
+  /** Record-level `severity[]`. */
+  severity?: OsvSeverity[];
+  /** `severity[]` of the entry naming the queried package. */
+  affectedSeverity?: OsvSeverity[];
+  /** `database_specific`, where the databases publish their own `severity` label. */
+  databaseSpecific?: Record<string, unknown>;
 }): OsvVulnerability {
   return {
     id: input.id,
     modified: "2024-11-15T22:25:53Z",
     summary: input.summary ?? `Security issue in ${input.package}`,
     ...(input.withdrawn ? { withdrawn: input.withdrawn } : {}),
+    ...(input.severity ? { severity: input.severity } : {}),
+    ...(input.databaseSpecific ? { database_specific: input.databaseSpecific } : {}),
     affected: [
       {
         package: {
           name: input.affectedPackage ?? input.package,
           ecosystem: "npm",
         },
+        ...(input.affectedSeverity ? { severity: input.affectedSeverity } : {}),
       },
     ],
   };
+}
+
+/** A CVSS `severity[]` entry, which is what every severity source other than a label carries. */
+export function severityEntry(type: OsvSeverityType = "CVSS_V3", score = ""): OsvSeverity {
+  return { type, score };
 }
 
 /**

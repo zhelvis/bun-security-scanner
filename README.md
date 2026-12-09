@@ -8,6 +8,7 @@ Scanner for Bun's package installation process. Protects your projects from supp
 - Native integration with [Bun's security scanner API](https://bun.sh/docs/pm/security-scanner-api)
 - Optimized batch requests for fast scans, with pagination so no advisory is dropped
 - Fails closed: an unreachable or broken OSV answer blocks the installation instead of reporting a clean project
+- Blocks on severity, not on every hit: `high` and `critical` stop the install, anything lesser warns
 - Configurable package exclusions
 
 ## Usage
@@ -47,6 +48,54 @@ BSS_CONFIG_PATH=./path/to/config.json bun install
 ```
 
 If no config file exists, the scanner runs without exclusions.
+
+## Severity
+
+An OSV hit is not by itself a reason to stop an installation: most records are triaged, and the
+scanner reads that triage rather than treating every hit as fatal. Sources are consulted in this
+order, and the first one that answers decides:
+
+| Source                                                        | Reads                                   |
+| ------------------------------------------------------------- | --------------------------------------- |
+| `MAL-*` record id                                             | critical, whatever else the record says |
+| `database_specific.severity`                                  | the label the database published        |
+| `affected[].severity` of the entry naming the package scanned | its CVSS vector                         |
+| top-level `severity[]`                                        | its CVSS vector                         |
+| nothing                                                       | `unknown`                               |
+
+Labels are read case-insensitively, and GitHub's scale is normalised to the CVSS one: `MODERATE`
+becomes `medium`, `NONE` becomes `low`. An unrecognised label is treated as no answer and lets the
+next source speak, so a database inventing a word cannot turn into a silent `unknown`.
+
+Where a vector decides the severity, `CVSS_V4` wins over `CVSS_V3`, which wins over `CVSS_V2`,
+even when the older vector scores higher — the newest formula is the better estimate, and picking by
+score would make the result depend on which database happened to fill a field in. A vector that
+cannot be parsed is no answer, and the next version or source is asked.
+
+The severity then maps onto the level Bun prints at the default threshold of `high`:
+
+| Severity           | Level   |
+| ------------------ | ------- |
+| `critical`, `high` | `fatal` |
+| `medium`, `low`    | `warn`  |
+| `unknown`          | `warn`  |
+
+`unknown` warns rather than blocks: a record OSV has not finished triaging is not evidence of
+danger, and blocking on it would stop installs over data nobody has read yet. Bun turns warnings
+into hard failures in CI, so nothing is quietly ignored either.
+
+Every advisory names its verdict and where it came from, so a warning can be judged without opening
+the record:
+
+```
+Prototype pollution in example-package [high, database_specific HIGH]
+Prototype pollution in example-package [critical, severity[] CVSS_V4 9.3]
+Malicious code in example-package [critical, MAL-* record]
+Prototype pollution in example-package [unknown, no published severity]
+```
+
+`excludes` is still the way to accept a finding you have reviewed; the threshold itself becomes
+configurable in #5.
 
 ## Failure handling
 
