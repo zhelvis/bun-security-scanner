@@ -76,6 +76,21 @@ These are requirements for the scanner, not all of them implemented yet; open is
   the build.
 - Do not commit `src/client`, `dist`, `.secrets`, `*.tgz`.
 
+## Release
+
+- Write `CHANGELOG.md` first (Keep a Changelog): entries say what stopped being wrong, not which PR
+  closed, and its compare links resolve only once the tag exists.
+- `bun run preflight` runs the set CI runs; `prepublishOnly` runs it again, because `files` is `dist/`
+  and publishing without a build ships whatever the directory happens to hold.
+- Publish with `bun publish`. `package.json` carries `publishConfig.access: "public"`: without it a
+  scoped package publishes private and nobody can `bun add` it.
+- Tag the release `vX.Y.Z`. `v0.0.1` and `v0.0.2` point at the trees npm actually served, which is not
+  always the merge commit on `main`.
+- Verify a release as a user receives it: pack with `bun pm pack`, install the tarball into a scratch
+  project, and check that a vulnerable package aborts `bun install`. The scanner must be a dependency
+  before `bunfig.toml` names it, or Bun refuses the install. Tests mock `fetch`, so only this says Bun
+  accepted the module.
+
 ## Documentation
 
 - `README.md` is the source of truth for usage and configuration.
