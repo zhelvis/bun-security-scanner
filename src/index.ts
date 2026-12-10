@@ -147,13 +147,12 @@ export function createScanner(options: ScannerOptions = {}): Bun.Security.Scanne
         }
       }
 
-      if (hits.length === 0) {
-        return [];
-      }
-
       const records = await osv.getVulnerabilities(everyVuln(hits));
       const stats = osv.cacheStats();
 
+      // One path, and one line, for a scan that found nothing too. A tree whose only package is
+      // excluded is exactly the scan that looks suspiciously fast and is silently doing nothing, and
+      // a debug line that goes quiet precisely then answers nothing.
       debug(`${records.size} records, ${stats.hits} served from the cache`);
 
       const advisories: Bun.Security.Advisory[] = [];

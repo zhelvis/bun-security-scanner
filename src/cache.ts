@@ -99,6 +99,27 @@ export function cacheEnabled(env: Record<string, string | undefined> = process.e
 }
 
 /**
+ * Whether two `modified` stamps state the same instant.
+ *
+ * They usually arrive as the same string, but not always: OSV's batch answer rounds to microseconds
+ * (`2026-11-04T03:15:10.832238Z`) while the record for that same publish carries nanoseconds
+ * (`2026-11-04T03:15:10.832238351Z`). Compared as text those are two different stamps, and a cache
+ * that cannot match its own entries is a cache that silently does nothing while looking healthy. So
+ * the comparison is by instant. A stamp that does not parse as a date is equal to nothing, including
+ * another unparseable stamp: where freshness cannot be compared, the network decides.
+ */
+function sameStamp(a: string, b: string): boolean {
+  if (a === b) {
+    return true;
+  }
+
+  const first = Date.parse(a);
+  const second = Date.parse(b);
+
+  return !Number.isNaN(first) && first === second;
+}
+
+/**
  * The directory for records fetched from `origin`.
  *
  * The canonical API gets the plain path. Anything else — a mirror, a proxy, a private deployment —
@@ -240,7 +261,7 @@ export function createFileCache(options: FileCacheOptions = {}): RecordCache {
 
         const stored = await readJson(file);
 
-        if (!stored || stored.modified !== modified || stored.record.id !== id) {
+        if (!stored || !sameStamp(stored.modified, modified) || stored.record.id !== id) {
           return null;
         }
 

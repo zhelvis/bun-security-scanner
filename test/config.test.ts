@@ -78,6 +78,35 @@ describe("configuration", () => {
     });
   });
 
+  test("says what a scan that queried nothing did", async () => {
+    await Bun.write(
+      configPath,
+      JSON.stringify({ excludes: [{ name: "safe-package", version: "2.0.0" }] }),
+    );
+    const mock = createOsvMock({ batch: [{ results: [{}] }] });
+    const lines: string[] = [];
+    const error = console.error;
+
+    console.error = (line?: unknown) => {
+      lines.push(String(line));
+    };
+    process.env.BSS_DEBUG = "1";
+
+    try {
+      const advisories = await createScanner({ fetch: mock.fetch }).scan({
+        packages: [packageFixture("safe-package", "2.0.0")],
+      });
+
+      expect(advisories).toEqual([]);
+      // The scan that looks suspiciously fast is the one a line about what it did is for; going
+      // quiet when there was nothing to fetch leaves "did it run at all?" unanswered.
+      expect(lines).toEqual(["[bun-security-scanner] 0 records, 0 served from the cache"]);
+    } finally {
+      console.error = error;
+      delete process.env.BSS_DEBUG;
+    }
+  });
+
   test("falls back to ./bun-security-scanner.json in the working directory", async () => {
     await Bun.write(path.join(dir, "bun-security-scanner.json"), JSON.stringify({ excludes: [] }));
     delete process.env.BSS_CONFIG_PATH;

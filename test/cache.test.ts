@@ -55,6 +55,23 @@ function osv(options: { modified?: string | null; served?: boolean } = {}): OsvM
   });
 }
 
+/** Batch answers naming `ID` under the given stamps; each scan consumes one entry, in order. */
+function batchWith(...stamps: string[]): Record<string, unknown>[] {
+  return stamps.map((modified) => ({ results: [{ vulns: [{ id: ID, modified }] }] }));
+}
+
+/**
+ * A mock whose batch answer and record carry the given stamps. They are separate arguments because
+ * the two are not always the same text — real OSV rounds one of them — and that difference is what
+ * some of these tests are about.
+ */
+function stamped(batchStamp: string, recordStamp: string): OsvMock {
+  return createOsvMock({
+    batch: batchWith(batchStamp),
+    vulnerabilities: { [ID]: record(recordStamp) },
+  });
+}
+
 function scan(cache: RecordCache | false, mock: OsvMock) {
   return createScanner({
     fetch: mock.fetch,
@@ -182,6 +199,38 @@ describe("record cache during a scan", () => {
 
     expect(await scan(cache, withdrawn)).toEqual([]);
     expect(stored()).toEqual([]);
+  });
+
+  test("serves an entry whose stamp differs only in precision, which is how OSV reports it", async () => {
+    const cache = createFileCache({ dir });
+    // Not invented: for one and the same publish, OSV's batch answer rounds `modified` to
+    // microseconds while the record itself carries nanoseconds. Compared as text those are two
+    // different stamps, and a cache that cannot match its own entries is a cache that does nothing
+    // while reporting that it tried.
+    const microseconds = "2026-11-04T03:15:10.832238Z";
+    const nanoseconds = "2026-11-04T03:15:10.832238351Z";
+    const mock = createOsvMock({
+      batch: batchWith(microseconds, microseconds),
+      vulnerabilities: { [ID]: record(nanoseconds) },
+    });
+
+    await scan(cache, mock);
+    await scan(cache, mock);
+
+    expect(mock.vulnCalls()).toHaveLength(1);
+    expect(cache.stats()).toMatchObject({ hits: 1, failures: 0 });
+  });
+
+  test("does not serve an entry for a stamp that is merely close", async () => {
+    const cache = createFileCache({ dir });
+
+    await scan(cache, stamped("2026-11-04T03:15:10.832238Z", "2026-11-04T03:15:10.832238351Z"));
+
+    // One millisecond later is a different statement about the record, and the network answers for it.
+    const moved = stamped("2026-11-04T03:15:10.833238Z", "2026-11-04T03:15:10.833238Z");
+    await scan(cache, moved);
+
+    expect(moved.vulnCalls()).toHaveLength(1);
   });
 
   test("neither reads nor writes when it is switched off", async () => {
