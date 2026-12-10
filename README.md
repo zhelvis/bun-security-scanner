@@ -27,6 +27,15 @@ bun add -D @zhelvis/bun-security-scanner
 scanner = "@zhelvis/bun-security-scanner"
 ```
 
+The scanner needs a Bun build with the
+[security scanner API](https://bun.sh/docs/pm/security-scanner-api): if `bunfig.toml` rejects
+`[install.security]`, that Bun is too old to load a scanner. `valibot` is a peer dependency and is
+installed along with the scanner.
+
+Bun hands the scanner every package it is about to install, with one exception worth knowing:
+`bun add <pkg>` in a project that already has a lockfile and `node_modules` sends only the packages
+that command touches, so `bun install` is the command that scans the whole tree.
+
 ## Configuration
 
 Create `bun-security-scanner.json` in your project root:
@@ -248,3 +257,11 @@ attribution. The expected scores in `test/fixtures/cvss-golden.json` come from a
 implementation of the specification rather than from this scorer, so the two agreeing says
 something: in particular, a score that lands exactly on a tenth is rounded up, where FIRST's own
 calculator rounds it down.
+
+## Changelog
+
+[CHANGELOG.md](CHANGELOG.md) records what each release changed, and why it needed changing.
+
+## License
+
+MIT — see [LICENCE.md](LICENCE.md).

@@ -1,11 +1,35 @@
 {
   "name": "@zhelvis/bun-security-scanner",
-  "version": "0.0.2",
+  "version": "0.1.0",
+  "description": "Scanner for Bun's package installation process. Protects your projects from supply chain attacks.",
+  "keywords": [
+    "advisory",
+    "bun",
+    "cvss",
+    "install",
+    "osv",
+    "security",
+    "supply-chain",
+    "vulnerability"
+  ],
+  "homepage": "https://github.com/zhelvis/bun-security-scanner#readme",
+  "bugs": {
+    "url": "https://github.com/zhelvis/bun-security-scanner/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhelvis/bun-security-scanner.git"
+  },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "module": "dist/index.js",
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "generate": "openapi-ts",
     "generate:cvss": "bun scripts/gen-cvss-tables.ts",
@@ -13,7 +37,9 @@
     "lint": "oxlint",
     "test": "bun test",
     "fmt": "oxfmt",
-    "fmt:check": "oxfmt --check"
+    "fmt:check": "oxfmt --check",
+    "preflight": "bun run fmt:check && bun run lint && bun run test && bun run build",
+    "prepublishOnly": "bun run preflight"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "^0.99.0",
